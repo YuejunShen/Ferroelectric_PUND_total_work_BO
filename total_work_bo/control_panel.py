@@ -1,5 +1,6 @@
 """Live window during a run: the whole measured trace, the next rise, the
-Work and constraint-charge histories, and a "Stop safely" button."""
+Work and constraint-charge histories, the scope zero offsets in use, and a
+"Stop safely" button."""
 
 from concurrent.futures import ThreadPoolExecutor
 import gc
@@ -48,6 +49,21 @@ class ControlPanel:
         self.stop_button = Button(self.figure.add_axes([0.4, 0.01, 0.2, 0.05]), "Stop safely",
                                   color="tab:red", hovercolor="0.9")
         self.stop_button.on_clicked(self._on_stop_clicked)
+        self.figure.text(0.63, 0.035, self._offset_text(), fontsize=9, va="center", family="monospace",
+                         bbox={"boxstyle": "round", "facecolor": "0.95", "edgecolor": "0.7"})
+
+    def _offset_text(self) -> str:
+        """The scope zero offsets subtracted from every trace of this run."""
+        inst = self.cfg.instruments
+        if inst.current_zero_offset_a is None or inst.voltage_zero_offset_v is None:
+            return "Scope zero offsets: not measured"
+        return ("Scope zero offsets (measured at start, AWG at 0 V):\n"
+                f"I0 = {inst.current_zero_offset_a * 1e6:+.3f} uA    V0 = {inst.voltage_zero_offset_v * 1e3:+.3f} mV")
+
+    def _work_label(self) -> str:
+        if self.cfg.waveform.work_to_gap2_end:
+            return "Work = Integral V*I_P dt, P rise + fall + gap2 (J)"
+        return self.scheme.work_label
 
     def _on_stop_clicked(self, _event):
         self.stop_requested = True
@@ -56,7 +72,8 @@ class ControlPanel:
         self.figure.canvas.draw_idle()
 
     def _refresh(self):
-        self.figure.tight_layout(pad=3.0)
+        # Keep the bottom strip free for the button and the offset box.
+        self.figure.tight_layout(pad=3.0, rect=(0.0, 0.08, 1.0, 1.0))
         self.figure.canvas.draw_idle()
         self.figure.canvas.flush_events()
         self.plt.pause(0.05)
@@ -123,7 +140,8 @@ class ControlPanel:
         i_lim = 1.1 * float(np.max(np.abs(current_ma)))
         self.ax_voltage.set_ylim(-v_lim, v_lim)
         self.ax_current.set_ylim(-i_lim, i_lim)
-        self.ax_voltage.set(title="Measured voltage and current (whole trace, nothing subtracted)",
+        ir = ", V without the sense-resistor IR drop" if self.cfg.device.correct_voltage_for_sense_resistor else ""
+        self.ax_voltage.set(title=f"Measured voltage and current (whole trace; scope zero offsets subtracted{ir})",
                             xlabel="Time (us)")
         self.ax_voltage.set_ylabel("Voltage (V)", color="tab:blue")
         # clear() puts a twinx axis' ticks and label back on the left.
@@ -147,7 +165,7 @@ class ControlPanel:
         self.ax_history.scatter(indices, self.works, s=24,
                                 c=["tab:green" if ok else "tab:red" for ok in self.feasible])
         self.ax_history.set(title=f"Work history (green = {self.scheme.feasible_text(self.cfg.bo.charge_relative_tolerance)})",
-                            xlabel="Evaluation", ylabel=self.scheme.work_label)
+                            xlabel="Evaluation", ylabel=self._work_label())
         self.ax_history.tick_params(axis="y", colors="0.25")
         self.ax_history.grid(True, alpha=0.3)
         self.ax_charge.plot(indices, self.charges, color="tab:purple", marker="o", markersize=3, label="Measured")

@@ -169,3 +169,40 @@ def read_scope_channel(scope, channel: int) -> tuple[np.ndarray, np.ndarray]:
     origin = float(scope.query(":WAVEFORM:XORIGIN?"))
     values = np.fromstring(scope.query(":WAVEFORM:DATA?").strip(), sep=",")
     return origin + np.arange(values.size) * dt, values
+
+
+def measure_zero_offsets(cfg: ExperimentConfig, captures: int = 10, settle_s: float = 2.0,
+                         capture_duration_s: float = 10e-6, verbose: bool = True) -> dict[str, float]:
+    """The scope's DC offsets with the AWG on and playing 0 V (the device
+    connected and driven as in a run, at 0 V), at the run's channel settings,
+    triggered by the AWG sync like a run. Raw readings: the config's own zero
+    offsets are not applied. The output is switched off afterwards. Returns
+    current_zero_offset_a, current_std_a, voltage_zero_offset_v, voltage_std_v."""
+    import time
+    inst = cfg.instruments
+    gain = cfg.device.effective_current_gain_a_per_v
+    rate = cfg.waveform.sample_rate_hz
+    generator = ArbGenerator(cfg)
+    generator.upload(ArbWaveform(voltage_v=np.zeros(int(round(capture_duration_s * rate))), sample_rate_hz=rate))
+    currents_a, voltages_v = [], []
+    try:
+        generator.output(True)
+        time.sleep(settle_s)  # any relaxation current of the device dies out at 0 V
+        with configured_scope(cfg, capture_duration_s) as scope:
+            for k in range(captures):
+                scope.write(":DIGITIZE " + ",".join(f"CHANNEL{ch}" for ch in (
+                    inst.current_channel, inst.voltage_channel, inst.trigger_channel)))
+                scope.query("*OPC?")
+                _, raw_i = read_scope_channel(scope, inst.current_channel)
+                _, raw_v = read_scope_channel(scope, inst.voltage_channel)
+                currents_a.append(float(np.mean(raw_i)) * gain)
+                voltages_v.append(float(np.mean(raw_v)) * inst.voltage_scale_factor)
+                if verbose:
+                    print(f"  offset capture {k + 1}/{captures}: I = {currents_a[-1] * 1e6:+.3f} uA, "
+                          f"V = {voltages_v[-1] * 1e3:+.3f} mV")
+    finally:
+        generator.output(False)
+    return {"current_zero_offset_a": float(np.mean(currents_a)),
+            "current_std_a": float(np.std(currents_a, ddof=1)) if captures > 1 else 0.0,
+            "voltage_zero_offset_v": float(np.mean(voltages_v)),
+            "voltage_std_v": float(np.std(voltages_v, ddof=1)) if captures > 1 else 0.0}

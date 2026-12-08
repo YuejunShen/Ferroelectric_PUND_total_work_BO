@@ -1,6 +1,6 @@
 """MP4/GIF of one run, one frame per measurement, from its saved CSV files.
 Panels: P rise voltage, I_P over P's rise, cumulative work integral(V*I dt)
-("pu": over P's rise; "cycle": over one period from P's start), the Work and
+("pu": over Work's window -- P's rise, or through gap2; "cycle": over one period from P's start), the Work and
 constraint-charge histories, and the current the constraint integrates
 ("pu": U's rise; "cycle": the reset pulse)."""
 
@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 
+from .analysis import window_cumulative, work_window_s
 from .config import PUNDWaveformConfig
 from .schemes import SCHEMES
 from .waveform import pund_timing, rise_voltage
@@ -49,10 +50,6 @@ def load_waveform_config(history_path: Path) -> PUNDWaveformConfig:
     timestamp = history_path.stem.removeprefix("bo_history_")
     saved = json.loads((history_path.parent / f"run_config_{timestamp}.json").read_text())
     return PUNDWaveformConfig.from_saved(saved["waveform"])
-
-
-def _cumulative_trapz(y, x):
-    return np.concatenate(([0.0], np.cumsum(0.5 * (y[1:] + y[:-1]) * np.diff(x))))
 
 
 def _padded_bounds(values, pad_frac=0.05):
@@ -92,14 +89,22 @@ def make_video(history_path: Path, output_path: Path, waveform_cfg: PUNDWaveform
     if cycle:
         # Cumulative work over one period from P's start; the reset's current
         # in the second captured period (the first starts at the trace's edge).
-        work_time = np.linspace(0.0, timing.period_duration_s, 2000)
-        work_t = [_cumulative_trapz(np.interp(timing.p_rise_start_s + work_time, t, v * i), work_time)
-                  for t, v, i in whole]
+        work_time, work_duration = np.linspace(0.0, timing.period_duration_s, 2000), timing.period_duration_s
         charge_time = np.linspace(0.0, timing.reset_window_s, 2000)
         charge_start = timing.period_duration_s + timing.reset_start_s
     else:
-        work_time, work_t = rise_time, [_cumulative_trapz(v * i, rise_time) for v, i in zip(rise_v, rise_i)]
-        charge_time, charge_start = rise_time, timing.u_rise_start_s
+        # Work's window; past P's rise, 50 more display points over the short
+        # fall + gap2 so the energy given back there shows.
+        work_duration = work_window_s(timing, waveform_cfg.work_to_gap2_end)
+        work_time = (np.union1d(rise_time, np.linspace(timing.rise_time_s, work_duration, 50))
+                     if waveform_cfg.work_to_gap2_end else rise_time)
+        charge_time, charge_start = np.linspace(0.0, timing.u_rise_time_s, 2000), timing.u_rise_start_s
+    # Running work integrated on the scope's samples (as Work itself), then
+    # shown on the display grid: integrating on the display grid misses spikes.
+    work_t = []
+    for t, v, i in whole:
+        fine_t, running = window_cumulative(t, v * i, timing.p_rise_start_s, work_duration, timing)
+        work_t.append(np.interp(work_time, fine_t, running))
     charge_i = [np.interp(charge_start + charge_time, t, i) for t, _, i in whole]
     work_us, charge_us = work_time * 1e6, charge_time * 1e6
     ref = int(np.flatnonzero(history["phase"].isin(["linear rise", "linear reference"]).to_numpy())[0])
@@ -147,7 +152,8 @@ def make_video(history_path: Path, output_path: Path, waveform_cfg: PUNDWaveform
         ax_w.plot(work_us, work_t[ref] * 1e12, "k--", linewidth=1.2, label="linear rise")
         ax_w.plot(work_us, work_t[frame] * 1e12, color="tab:blue", linewidth=2, label="measured")
         ax_w.set(title="Work so far = Integral V*I dt, one period from P's start" if cycle
-                 else "Work so far = Integral V*I_P dt", xlabel="Time (us)", ylabel="Work (pJ)",
+                 else "Work so far = Integral V*I_P dt" + (", P rise + fall + gap2" if waveform_cfg.work_to_gap2_end
+                                                            else ", P rise"), xlabel="Time (us)", ylabel="Work (pJ)",
                  xlim=(work_us[0], work_us[-1]), ylim=bounds["w"])
         ax_ci.plot(charge_us, charge_i[ref] * 1e3, "k--", linewidth=1.2, label="after linear P")
         ax_ci.plot(charge_us, charge_i[frame] * 1e3, color="tab:purple", linewidth=1.8, label="measured")

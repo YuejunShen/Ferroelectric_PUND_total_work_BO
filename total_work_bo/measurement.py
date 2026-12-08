@@ -15,7 +15,7 @@ from .waveform import ArbWaveform, PundTiming, build_pund_waveform, build_reset_
 class Measurement:
     # Whole captured trace, t = 0 at the AWG trigger-out edge.
     time_s: np.ndarray
-    current_a: np.ndarray
+    current_a: np.ndarray  # scope's zero offset (InstrumentConfig.current_zero_offset_a) already subtracted
     # The voltage used for the work integrals: raw, or with the sense-resistor
     # IR drop removed (DeviceConfig.correct_voltage_for_sense_resistor). The
     # raw voltage and the IR drop are always kept, so the correction is auditable.
@@ -27,7 +27,7 @@ class Measurement:
     rise_voltage_v: np.ndarray
     rise_voltage_measured_v: np.ndarray
     rise_voltage_resistor_v: np.ndarray
-    rise_current_a: np.ndarray  # I_P, nothing subtracted
+    rise_current_a: np.ndarray  # I_P; only the scope's zero offset (current_zero_offset_a) subtracted
     # The scheme's measured quantities by history column (schemes.Scheme.measured).
     values: dict[str, float]
     # What BO asked for (Xopt's input) ...
@@ -70,6 +70,8 @@ def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: Ex
     periods = cfg.scope_capture_periods
     if periods < 1:
         raise ValueError("scope_capture_periods must be at least 1")
+    if cfg.instruments.current_zero_offset_a is None or cfg.instruments.voltage_zero_offset_v is None:
+        raise RuntimeError("Scope zero offsets not measured for this run (experiment.run_once measures them first)")
     cycle = cfg.waveform.scheme == "cycle"
     generator = ArbGenerator(cfg)
     generator.upload(arb)
@@ -90,8 +92,8 @@ def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: Ex
     if not (time_i.size == time_v.size == time_trigger.size):
         raise RuntimeError("Scope returned unequal current, voltage and trigger lengths")
 
-    current = raw_i * cfg.device.effective_current_gain_a_per_v
-    voltage_measured = raw_v * channels.voltage_scale_factor
+    current =raw_i * cfg.device.effective_current_gain_a_per_v - channels.current_zero_offset_a
+    voltage_measured = raw_v * channels.voltage_scale_factor - channels.voltage_zero_offset_v
     voltage_resistor = current * cfg.device.current_sense_resistor_ohm
     voltage = voltage_measured - voltage_resistor if cfg.device.correct_voltage_for_sense_resistor else voltage_measured
     relative_time = time_i - _trigger_time(time_trigger, trigger_v, channels.trigger_level_v)
@@ -105,7 +107,8 @@ def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: Ex
         values = {"Period_work": period_work(relative_time, voltage, current, timing, periods),
                   "Reset_charge": reset_charge(relative_time, current, timing, periods) / area}
     else:
-        work_j, p_rise_charge = p_rise_work_and_charge(rise_time_s, rise_current_a, rise_voltage_v, area)
+        work_j, p_rise_charge = p_rise_work_and_charge(relative_time, voltage, current, timing, area, periods,
+                                                       cfg.waveform.work_to_gap2_end)
         values = {"Work": work_j, "U_charge": u_rise_charge(relative_time, current, timing, periods) / area,
                   "P_rise_charge": p_rise_charge}
 

@@ -13,6 +13,8 @@ venv/
 .vscode/
 
 # Local configuration and secrets
+last_settings.json
+last_sweep.json
 .env
 .env.*
 !.env.example

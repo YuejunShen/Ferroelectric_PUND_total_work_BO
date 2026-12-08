@@ -2,7 +2,9 @@
 Nothing is subtracted between pulses.
 
 "pu":
-- Work = integral(V * I_P dt) over P's rise (switching + capacitive + leakage).
+- Work = integral(V * I_P dt) over P's rise (switching + capacitive + leakage),
+  or with PUNDWaveformConfig.work_to_gap2_end from P's start to U's (through
+  P's fall and gap2, so the capacitive energy given back on the fall counts).
 - U_charge = integral(I_U dt) / area over U's rise.
 - P_rise_charge = integral(I_P dt) / area over P's rise (logged only).
 "cycle":
@@ -10,6 +12,12 @@ Nothing is subtracted between pulses.
   since the period ends in the state it started in.
 - Reset_charge = -integral(I dt) / area over the reset pulse (its start to
   P's): the polarization it switched back, plus its leakage.
+
+Every integral runs on the scope's own sample spacing (window_cumulative).
+The fixed RISE_TRACE_POINTS grid of on_p_rise is only for the saved rise
+files, the knot read-out and plots: at long rise times it is coarser than the
+current's switching spikes (50 ns at 50 us), and Work computed on it came out
+up to ~40 % low.
 """
 
 import numpy as np
@@ -45,7 +53,8 @@ def _period_windows(time_s: np.ndarray, start_s: float, relative_time: np.ndarra
 def on_p_rise(time_s: np.ndarray, values: np.ndarray, timing: PundTiming,
               periods: int = 1) -> tuple[np.ndarray, np.ndarray]:
     """A measured signal during P's rise, on RISE_TRACE_POINTS times over
-    [0, rise_time_s], averaged across the captured periods."""
+    [0, rise_time_s], averaged across the captured periods. For saving and
+    plotting only: integrate with window_cumulative instead."""
     time_s, values = np.asarray(time_s, dtype=float), np.asarray(values, dtype=float)
     _validate_trace(time_s, values)
     relative_time = np.linspace(0.0, timing.rise_time_s, RISE_TRACE_POINTS)
@@ -56,26 +65,36 @@ def on_p_rise(time_s: np.ndarray, values: np.ndarray, timing: PundTiming,
     return relative_time, np.mean(traces, axis=0)
 
 
-def _window_integral(time_s: np.ndarray, integrand: np.ndarray, start_s: float, duration_s: float,
-                     timing: PundTiming, periods: int, name: str) -> float:
-    """integral(integrand dt) over [start_s, start_s + duration_s] of each
-    period, averaged over every one captured whole, on the scope's own sample spacing."""
+def window_cumulative(time_s: np.ndarray, integrand: np.ndarray, start_s: float, duration_s: float,
+                      timing: PundTiming, periods: int = 1, name: str = "window"
+                      ) -> tuple[np.ndarray, np.ndarray]:
+    """(t from the window's start, running integral(integrand dt) from 0)
+    over [start_s, start_s + duration_s] of each period, averaged over every
+    one captured whole, on the scope's own sample spacing."""
     time_s, integrand = np.asarray(time_s, dtype=float), np.asarray(integrand, dtype=float)
     _validate_trace(time_s, integrand)
     step = float(np.median(np.diff(time_s)))
     relative_time = np.linspace(0.0, duration_s, int(round(duration_s / step)) + 1)
-    values = [_trapz(np.interp(times, time_s, integrand), times)
-              for times in _period_windows(time_s, start_s, relative_time, timing, periods)]
-    if not values:
+    running = []
+    for times in _period_windows(time_s, start_s, relative_time, timing, periods):
+        y = np.interp(times, time_s, integrand)
+        running.append(np.concatenate(([0.0], np.cumsum(0.5 * (y[1:] + y[:-1]) * np.diff(times)))))
+    if not running:
         raise ValueError(f"No complete {name} in the captured time range")
-    return float(np.mean(values))
+    return relative_time, np.mean(running, axis=0)
+
+
+def _window_integral(time_s: np.ndarray, integrand: np.ndarray, start_s: float, duration_s: float,
+                     timing: PundTiming, periods: int, name: str) -> float:
+    """integral(integrand dt) over the window (see window_cumulative)."""
+    return float(window_cumulative(time_s, integrand, start_s, duration_s, timing, periods, name)[1][-1])
 
 
 def u_rise_charge(time_s: np.ndarray, current_a: np.ndarray, timing: PundTiming, periods: int = 1) -> float:
     """"pu": integral(I dt) over U's rise (C, not yet divided by the area).
     U's flat top is left out: on BTO_PLD219_2 it adds ~35 pC of leakage but
     only ~3 % of the leftover switching."""
-    return _window_integral(time_s, current_a, timing.u_rise_start_s, timing.rise_time_s, timing, periods, "U rise")
+    return _window_integral(time_s, current_a, timing.u_rise_start_s, timing.u_rise_time_s, timing, periods, "U rise")
 
 
 def period_work(time_s: np.ndarray, voltage_v: np.ndarray, current_a: np.ndarray, timing: PundTiming,
@@ -95,12 +114,26 @@ def reset_charge(time_s: np.ndarray, current_a: np.ndarray, timing: PundTiming, 
                              "reset pulse")
 
 
-def p_rise_work_and_charge(relative_time: np.ndarray, current_a: np.ndarray, voltage_v: np.ndarray,
-                           area_m2: float) -> tuple[float, float]:
-    """(Work = integral(V * I_P dt) in J, integral(I_P dt) / area in C/m^2) over P's rise."""
-    relative_time, current_a, voltage_v = (np.asarray(a, dtype=float) for a in (relative_time, current_a, voltage_v))
-    if not (relative_time.shape == current_a.shape == voltage_v.shape and relative_time.size >= 2):
-        raise ValueError("relative_time, current_a and voltage_v must be equal-length arrays")
+def work_window_s(timing: PundTiming, to_gap2_end: bool) -> float:
+    """"pu" Work window length from P's start: P's rise, or (to_gap2_end) up
+    to U's start, i.e. through P's fall and gap2."""
+    if not to_gap2_end:
+        return timing.rise_time_s
+    if timing.u_rise_start_s is None:
+        raise ValueError("A Work window to the end of gap2 needs a U pulse (scheme 'pu')")
+    return timing.u_rise_start_s - timing.p_rise_start_s
+
+
+def p_rise_work_and_charge(time_s: np.ndarray, voltage_v: np.ndarray, current_a: np.ndarray,
+                           timing: PundTiming, area_m2: float, periods: int = 1,
+                           to_gap2_end: bool = False) -> tuple[float, float]:
+    """(Work = integral(V * I_P dt) in J over work_window_s from P's start,
+    integral(I_P dt) / area in C/m^2 over P's rise only), from the whole trace
+    on the scope's sample spacing."""
     if area_m2 <= 0:
         raise ValueError("area_m2 must be positive")
-    return _trapz(voltage_v * current_a, relative_time), _trapz(current_a, relative_time) / area_m2
+    power = np.asarray(voltage_v, dtype=float) * np.asarray(current_a, dtype=float)
+    work = _window_integral(time_s, power, timing.p_rise_start_s, work_window_s(timing, to_gap2_end), timing,
+                            periods, "P rise, fall and gap2" if to_gap2_end else "P rise")
+    charge = _window_integral(time_s, current_a, timing.p_rise_start_s, timing.rise_time_s, timing, periods, "P rise")
+    return work, charge / area_m2

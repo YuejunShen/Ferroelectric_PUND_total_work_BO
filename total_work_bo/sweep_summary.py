@@ -15,8 +15,7 @@ Written into the sweep folder:
   sweep_power_law_fit.csv) and the constraint charge vs x, best protocol vs linear rise
 - sweep_best_shapes_overlay.png / sweep_best_shapes_normalized.png: each
   setting's best protocol -- P rise voltage, I_P and integral(I_P dt)/area --
-  vs time and vs t/tau, linear rise dashed, TRIM_S cut at each window end
-  (the AWG's steps into and out of the rise already start inside it).
+  vs time and vs t/tau over the whole rise window, linear rise dashed.
 """
 
 import json
@@ -37,7 +36,6 @@ LABELS = {"rise_basis": "Rise basis", "rise_points": "Number of rise points",
 SYMBOLS = {"rise_time_s": "τ", "amplitude_v": "V", "rise_points": "n"}  # x in the power-law labels
 SERIES_COLORS = ["#2a78d6", "#eb6834", "#2f9e6e", "#8a5cc9", "#c9a227"]
 X_RAMP = ["#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#104281"]  # light -> dark with x
-TRIM_S = 20e-9
 
 
 def _name(setting: str) -> str:
@@ -141,13 +139,11 @@ def best_per_setting(runs: pd.DataFrame, settings: list[str]) -> pd.DataFrame:
 
 def _mean_rise(files: str, area_m2: float):
     """Time, voltage, I_P and integral(I_P dt)/area averaged over the rise
-    files, TRIM_S cut off each end (the charge starts at 0 after the cut)."""
+    files, over the whole rise window."""
     traces = [pd.read_csv(path) for path in files.split(";") if path]
     t = traces[0]["rise_time_s"].to_numpy()
-    keep = (t >= t[0] + TRIM_S) & (t <= t[-1] - TRIM_S)
-    voltage, current = (np.mean([trace[column].to_numpy() for trace in traces], axis=0)[keep]
+    voltage, current = (np.mean([trace[column].to_numpy() for trace in traces], axis=0)
                         for column in ("rise_voltage_v", "rise_current_a"))
-    t = t[keep]
     charge = np.concatenate([[0.0], np.cumsum(0.5 * (current[1:] + current[:-1]) * np.diff(t))])
     return t, voltage, current, charge / area_m2
 
@@ -331,7 +327,6 @@ def plot_best_shapes(best, x, series, output_path: Path, normalized: bool = Fals
     axes[0, 0].set_ylabel("Measured P rise voltage (V)")
     axes[1, 0].set_ylabel("P current I_P (uA, nothing subtracted)")
     axes[2, 0].set_ylabel("∫I_P dt / area (C/m²)")
-    figure.suptitle(f"First and last {TRIM_S * 1e9:g} ns of the rise window cut", fontsize=10, color="0.35")
     handles = [Line2D([], [], color=colors[v], linewidth=2, label=f"{_name(x)}: {_format(x, v)}") for v in x_values]
     handles.append(Line2D([], [], color="0.4", linestyle="--", linewidth=1.0, label="Linear rise"))
     axes[0, -1].legend(handles=handles, loc="best", fontsize=9)

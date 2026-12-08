@@ -3,7 +3,8 @@
     "cycle": pre-baseline -> reset (-amplitude) -> gap1 -> P -> post-baseline
     "pu":    pre-baseline -> reset (-amplitude) -> gap1 -> P -> gap2 -> U -> post-baseline
     P = BO-shaped rise, then straight down to 0 from wherever it ended (no flat top)
-    U = linear rise 0 -> amplitude -> flat top -> fall, the same for every protocol
+    U = linear rise 0 -> amplitude (cfg.u_rise_s: u_rise_time_s, or rise_time_s with
+        u_rise_follows_p) -> flat top -> fall, the same for every protocol
 
 "cycle"'s reset reference (build_reset_reference_waveform) replaces P by a
 positive reset, the reset's mirror image: half its period work is the reset's
@@ -34,6 +35,7 @@ class PundTiming:
     rise_time_s: float
     p_rise_start_s: float  # P's rise ("cycle" reset reference: the positive reset's start)
     u_rise_start_s: float | None  # "pu" only
+    u_rise_time_s: float | None  # "pu" only: U's linear rise (cfg.u_rise_s)
     reset_start_s: float
     reset_window_s: float  # reset pulse + gap1: from the reset's start to P's
     period_duration_s: float
@@ -71,10 +73,13 @@ def linear_controls(cfg: PUNDWaveformConfig, points: int) -> np.ndarray:
     return np.linspace(cfg.linear_minimum_voltage_v, cfg.amplitude_v, points)
 
 
-def _rise_samples(controls: np.ndarray, cfg: PUNDWaveformConfig, basis: str) -> np.ndarray:
-    count = int(round(cfg.rise_time_s * cfg.sample_rate_hz))
+def _rise_samples(controls: np.ndarray, cfg: PUNDWaveformConfig, basis: str,
+                  duration_s: float | None = None) -> np.ndarray:
+    """Controls over duration_s (default rise_time_s, P's rise)."""
+    duration_s = cfg.rise_time_s if duration_s is None else duration_s
+    count = int(round(duration_s * cfg.sample_rate_hz))
     if count <= 0:
-        raise ValueError("rise_time_s must be positive")
+        raise ValueError("rise duration must be positive")
     return rise_voltage(controls, np.linspace(0.0, 1.0, count), basis)
 
 
@@ -87,14 +92,17 @@ def pund_timing(cfg: PUNDWaveformConfig, reset_reference: bool = False) -> PundT
     build_reset_reference_waveform's)."""
     reset_duration = _reset_duration(cfg)
     p_start = cfg.pre_baseline_s + reset_duration + cfg.gap1_s
+    u_rise = None
     if reset_reference:
         u_start, end = None, p_start + reset_duration
     elif cfg.scheme == "cycle":
         u_start, end = None, p_start + cfg.rise_time_s + cfg.other_ramp_time_s
     else:
+        u_rise = cfg.u_rise_s
         u_start = p_start + cfg.rise_time_s + cfg.other_ramp_time_s + cfg.gap2_s
-        end = u_start + cfg.rise_time_s + cfg.pulse_width_s + cfg.other_ramp_time_s
+        end = u_start + u_rise + cfg.pulse_width_s + cfg.other_ramp_time_s
     return PundTiming(rise_time_s=cfg.rise_time_s, p_rise_start_s=p_start, u_rise_start_s=u_start,
+                      u_rise_time_s=u_rise,
                       reset_start_s=cfg.pre_baseline_s, reset_window_s=reset_duration + cfg.gap1_s,
                       period_duration_s=end + cfg.post_baseline_s)
 
@@ -103,7 +111,8 @@ def _check_timing(cfg: PUNDWaveformConfig) -> None:
     # Segments are built from rounded sample counts but the analysis windows
     # (pund_timing) use the nominal times, so a fractional sample would
     # misalign the analysis windows against the pulses -- refuse it.
-    durations = {"rise_time_s": cfg.rise_time_s, "pulse_width_s": cfg.pulse_width_s,
+    durations = {"rise_time_s": cfg.rise_time_s, "u_rise_time_s": cfg.u_rise_s,
+                 "pulse_width_s": cfg.pulse_width_s,
                  "reset_pulse_width_s": cfg.reset_pulse_width_s, "other_ramp_time_s": cfg.other_ramp_time_s,
                  "pre_baseline_s": cfg.pre_baseline_s, "post_baseline_s": cfg.post_baseline_s,
                  "gap1_s": cfg.gap1_s, "gap2_s": cfg.gap2_s}
@@ -147,7 +156,7 @@ def build_pund_waveform(control_voltages_v: np.ndarray, cfg: PUNDWaveformConfig)
     p_rise = _rise_samples(controls, cfg, cfg.rise_basis)
     pulses = [p_rise, _ramp(p_rise[-1], 0.0, ramp, rate)]
     if cfg.scheme == "pu":
-        pulses += [_constant(0.0, cfg.gap2_s, rate), _rise_samples(linear_controls(cfg, 2), cfg, "points"),
+        pulses += [_constant(0.0, cfg.gap2_s, rate), _rise_samples(linear_controls(cfg, 2), cfg, "points", cfg.u_rise_s),
                    _constant(amplitude, cfg.pulse_width_s, rate), _ramp(amplitude, 0.0, ramp, rate)]
     return _period(cfg, pulses, pund_timing(cfg))
 

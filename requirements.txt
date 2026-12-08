@@ -3,4 +3,5 @@ numpy
 packaging
 pandas
 pyvisa
+scikit-learn
 xopt

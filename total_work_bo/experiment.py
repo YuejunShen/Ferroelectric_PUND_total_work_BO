@@ -1,9 +1,13 @@
 """One BO run: warm-up, initial phase, BO phase, confirmation, video."""
 
+import dataclasses
+import json
+
 import numpy as np
 
 from .config import ExperimentConfig
 from .control_panel import ControlPanel
+from .instruments import measure_zero_offsets
 from .measurement import Measurement, apply_reset_reference_and_measure, apply_rise_and_measure
 from .optimizer import LINEAR_PHASES, BayesianRiseOptimizer
 from .schemes import SCHEMES
@@ -19,6 +23,7 @@ def run_once(cfg: ExperimentConfig, sweep_label: str = "", sweep_overrides: dict
     """Returns True if "Stop safely" was clicked (a sweep then ends).
     initial_warmup: the first run since the program started, so
     cfg.initial_warmup_repeats more warm-up rises come first."""
+    cfg = _with_measured_zero_offsets(cfg)
     save_run_config(cfg)
     append_run_log(cfg, sweep_label=sweep_label, sweep_overrides=sweep_overrides, repeat_index=repeat_index)
     optimizer = BayesianRiseOptimizer(cfg.waveform, cfg.bo)
@@ -55,6 +60,28 @@ def run_once(cfg: ExperimentConfig, sweep_label: str = "", sweep_overrides: dict
             print(f"Could not generate evolution video: {exc}")
     panel.finish(block=block_on_finish)
     return panel.stop_requested
+
+
+def _with_measured_zero_offsets(cfg: ExperimentConfig) -> ExperimentConfig:
+    """cfg with this run's scope zero offsets on both channels, measured now
+    with the AWG on at 0 V (InstrumentConfig.current_zero_offset_a)."""
+    print("Measuring the scope's zero offsets (AWG on at 0 V) ...")
+    offsets = measure_zero_offsets(cfg, captures=cfg.zero_offset_captures, verbose=False)
+    previous = cfg.instruments
+    print(f"Zero offsets for this run: I0 = {offsets['current_zero_offset_a'] * 1e6:+.3f} uA "
+          f"(std {offsets['current_std_a'] * 1e6:.3f}; expected {previous.expected_current_zero_offset_a * 1e6:+.3f}), "
+          f"V0 = {offsets['voltage_zero_offset_v'] * 1e3:+.3f} mV "
+          f"(std {offsets['voltage_std_v'] * 1e3:.3f}; expected {previous.expected_voltage_zero_offset_v * 1e3:+.3f})")
+    # Far from the usual values: a cable, a channel setting or the scope changed.
+    if (abs(offsets["current_zero_offset_a"] - previous.expected_current_zero_offset_a) > 2e-6
+            or abs(offsets["voltage_zero_offset_v"] - previous.expected_voltage_zero_offset_v) > 2e-3):
+        print("WARNING: zero offsets differ from the expected ones by more than 2 uA / 2 mV -- check the setup.")
+    instruments = dataclasses.replace(previous, current_zero_offset_a=offsets["current_zero_offset_a"],
+                                      voltage_zero_offset_v=offsets["voltage_zero_offset_v"])
+    cfg = dataclasses.replace(cfg, instruments=instruments)
+    cfg.output_directory.mkdir(parents=True, exist_ok=True)
+    (cfg.output_directory / f"zero_offsets_{cfg.run_timestamp}.json").write_text(json.dumps(offsets, indent=2))
+    return cfg
 
 
 def _measure(cfg: ExperimentConfig, panel: ControlPanel, protocol, linear: bool

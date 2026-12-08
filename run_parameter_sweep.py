@@ -6,9 +6,13 @@ values (swept). Every combination of the swept values runs REPEATS times,
 repeats as the outer loop, each into its own run folder under SWEEP_FOLDER.
 At the end the sweep summary tables and plots are written there
 (total_work_bo/sweep_summary.py, also runnable as plot_sweep_results.py).
+
+python run_parameter_sweep.py --gui runs the sweep set in settings_gui.py's
+Sweep tab instead (last_sweep.json); then the settings below are not used.
 """
 
 import datetime as dt
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +24,7 @@ SETTINGS = {
     "bo.rise_points": 8,
     "waveform.rise_basis": "bernstein",
     # Whole samples at 100 MSa/s (multiples of 10 ns), or the waveform is refused.
-    "waveform.rise_time_s": np.round(np.logspace(np.log10(1e-6), np.log10(10e-6), num=6), 8),
+    "waveform.rise_time_s": np.round(np.logspace(np.log10(1e-6), np.log10(100e-6), num=10), 8),
     "waveform.amplitude_v": 1.2,
 }
 REPEATS = 5
@@ -37,4 +41,8 @@ SKIP_RUNS: set[int] = set()
 SWEEP_FOLDER = RESUME_FOLDER or ExperimentConfig().data_mother_path / f"{SWEEP_NAME}_{dt.datetime.now():%H%M}"
 
 if __name__ == "__main__":
-    run_sweep(Sweep(SETTINGS, REPEATS, SWEEP_FOLDER, BO_MAX_ABOVE_AMPLITUDE_V), START_RUN, SKIP_RUNS)
+    if "--gui" in sys.argv[1:]:  # the sweep from settings_gui.py's Sweep tab (last_sweep.json)
+        from total_work_bo.sweep_spec import build, load_spec
+        run_sweep(*build(load_spec()))
+    else:
+        run_sweep(Sweep(SETTINGS, REPEATS, SWEEP_FOLDER, BO_MAX_ABOVE_AMPLITUDE_V), START_RUN, SKIP_RUNS)

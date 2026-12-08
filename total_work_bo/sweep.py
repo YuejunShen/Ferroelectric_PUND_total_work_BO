@@ -6,7 +6,9 @@ from pathlib import Path
 
 import numpy as np
 
+from . import post_sweep
 from .config import ExperimentConfig
+from .settings_store import load_config
 from .experiment import run_once
 from .sweep_summary import summarize_sweep
 from .waveform import build_pund_waveform, build_reset_reference_waveform, linear_controls
@@ -50,7 +52,7 @@ class Sweep:
         return "_".join(parts)
 
     def build(self, combo: dict, repeat: int) -> ExperimentConfig:
-        cfg = dataclasses.replace(ExperimentConfig(), data_mother_path=self.folder)
+        cfg = dataclasses.replace(load_config(), data_mother_path=self.folder)  # GUI settings, then SETTINGS
         for path, value in combo.items():
             cfg = _set_nested(cfg, path, value)
         if self.bo_max_above_amplitude_v is not None and "waveform.maximum_voltage_v" not in combo:
@@ -80,13 +82,16 @@ class Sweep:
 
 
 def run_sweep(sweep: Sweep, start_run: int = 1, skip_runs: set[int] = frozenset()) -> None:
-    """Every run of the sweep (from start_run on, minus skip_runs), then the
-    sweep summary tables and plots in sweep.folder."""
+    """Every run of the sweep (from start_run on, minus skip_runs). After each
+    run the sweep's figures (post_sweep.py: summary, paper figures, landscape)
+    are remade in the background; after the last, once more in the foreground."""
     sweep.validate()
     print(f"Sweep: {sweep.total_runs} run(s) total. Output folder: {sweep.folder}")
+    todo = [i for i in range(1, sweep.total_runs + 1) if i >= start_run and i not in skip_runs]
     first = True  # the first run actually started gets the start-of-program warm-up
+    figures = None  # background figure update
     for index, (cfg, combo, repeat) in enumerate(sweep.runs(), start=1):
-        if index < start_run or index in skip_runs:
+        if index not in todo:
             continue
         print(f"\n=== Run {index}/{sweep.total_runs}: {cfg.sweep_tag} ===")
         stopped = run_once(cfg, sweep_label=cfg.sweep_tag, sweep_overrides=combo, repeat_index=repeat,
@@ -95,7 +100,10 @@ def run_sweep(sweep: Sweep, start_run: int = 1, skip_runs: set[int] = frozenset(
         if stopped:
             print(f"\nStop requested during run {index}/{sweep.total_runs} -- ending the sweep.")
             break
+        if index != todo[-1]:
+            figures = post_sweep.launch(sweep.folder, figures)
     try:
-        summarize_sweep(sweep.folder)
+        post_sweep.finish(sweep.folder, figures)
     except Exception as exc:
-        print(f"\nCould not summarize the sweep: {exc}")
+        print(f"\nCould not make the sweep figures ({exc}); summary only.")
+        summarize_sweep(sweep.folder)
