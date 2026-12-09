@@ -28,7 +28,7 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FormatStrFormatter, LogLocator, NullFormatter
 
-from .schemes import SCHEMES
+from ..schemes import SCHEMES
 
 SETTINGS = ["rise_basis", "rise_points", "rise_time_s", "amplitude_v"]
 LABELS = {"rise_basis": "Rise basis", "rise_points": "Number of rise points",

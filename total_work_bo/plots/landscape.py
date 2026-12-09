@@ -2,7 +2,7 @@
 BO data say about the Work / U-charge landscape over rise shapes (no new
 measurements).
 
-    python -m total_work_bo.landscape <sweep folder> [--refit]
+    python -m total_work_bo.plots.landscape <sweep folder> [--refit]
 
 Writes every output into <sweep folder>/landscape/. Also run automatically
 after each run of a sweep (post_sweep.py). The two GPs of a rise time are
@@ -60,7 +60,8 @@ from sklearn.exceptions import ConvergenceWarning
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import ConstantKernel, Matern, WhiteKernel
 
-from .waveform import rise_voltage
+from ..waveform import rise_voltage
+from .style import INK, INK2, ORANGE, STYLE, WIDTH_IN, tau_colors
 
 # Set by make() from the sweep: its folder, rise basis, number of rise points, amplitude
 SCAN = HERE = None  # <sweep> and <sweep>/landscape (every output goes here)
@@ -72,9 +73,6 @@ W_SHIFT = 0.1
 U_LIMIT = 1.02
 SD_UNRELIABLE = 0.35  # GP sd of log(W/W_lin + 0.1) above which the map is greyed
 A1, A2 = (-2.0, 2.0), (-1.5, 1.5)  # map extents along PC1, PC2 (V)
-WIDTH_IN = 183 / 25.4
-INK, INK2 = "#191919", "#666666"
-ORANGE = "#f47230"
 PC_STYLE = (dict(color=INK, lw=1.1, ls="-", marker="o", ms=2.6),  # PC1, PC2, PC3: colour, dash and marker differ
             dict(color="#2c7fb8", lw=1.1, ls=(0, (4, 1.5)), marker="s", ms=2.6),
             dict(color="#a6a6a6", lw=1.1, ls=(0, (1, 1.2)), marker="^", ms=2.8))
@@ -82,19 +80,6 @@ INFEASIBLE = "#d62728"  # raw-point figures: infeasible protocols (red crosses)
 U_CMAP = "RdBu_r"  # U-charge maps: blue below the limit, white at it, red above
 U_NORM = TwoSlopeNorm(vmin=0.96, vcenter=1.02, vmax=1.14)
 W_NORM = Normalize(0, 1.2)
-STYLE = ({  # applied only while make() draws (plt.rc_context)
-    "font.family": "Arial", "font.size": 7, "axes.labelsize": 7, "xtick.labelsize": 6.5,
-    "ytick.labelsize": 6.5, "legend.fontsize": 6, "axes.linewidth": 0.5, "axes.labelpad": 2,
-    "xtick.direction": "in", "ytick.direction": "in", "xtick.top": True, "ytick.right": True,
-    "xtick.major.size": 2.5, "ytick.major.size": 2.5, "xtick.major.width": 0.5,
-    "ytick.major.width": 0.5, "hatch.linewidth": 0.35, "hatch.color": "#3a3a3a",
-    "pdf.fonttype": 42})
-
-
-def tau_colors(taus):
-    """viridis, reversed: short tau light, long tau dark."""
-    return dict(zip(taus, matplotlib.colormaps["viridis"](np.linspace(0.88, 0, len(taus)))))
-
 
 def nodes(controls, basis):
     return rise_voltage(np.asarray(controls, float), NODES, basis)

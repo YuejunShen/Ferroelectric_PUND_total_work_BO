@@ -9,7 +9,7 @@ import argparse
 from pathlib import Path
 
 from total_work_bo.config import ExperimentConfig
-from total_work_bo.video import default_output_path, latest_history, load_waveform_config, make_video
+from total_work_bo.plots.video import default_output_path, latest_history, load_waveform_config, make_video
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

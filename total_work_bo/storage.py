@@ -9,12 +9,12 @@ from pathlib import Path
 
 import pandas as pd
 
-from .config import ExperimentConfig
+from .config import DATA_ROOT, ExperimentConfig
 from .measurement import Measurement
 from .schemes import SCHEMES
 
 # One table across all total-work runs and days, outside any day's folder.
-RUN_LOG_PATH = Path(r"D:\Ferroelectric_BTO_optimization\run_log_total_work.csv")
+RUN_LOG_PATH = DATA_ROOT / "run_log_total_work.csv"
 RUN_LOG_COLUMNS = ["logged_at", "run_timestamp", "device_name", "scheme", "rise_basis", "rise_points",
                    "rise_time_s", "amplitude_v", "initial_random_measurements", "bo_steps",
                    "charge_relative_tolerance", "reference_interval", "sweep_label", "repeat_index",

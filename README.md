@@ -156,14 +156,15 @@ this folder.
 | `settings_gui.py` | Settings window: every config value in one form (tabs per section), opens with the values saved last time (`last_settings.json`, only what differs from `config.py`), checks them on Save, and can start a run or sweep. `run_experiment.py`, sweeps and the measure scripts all use these saved values; a sweep's `SETTINGS` override them. |
 | `measure_ramp_timing.py` | Timing check of the fast edges at several `other_ramp_time_s`: measured vs commanded 50 % crossings, interactive overlay of V and I per edge (`--plot <folder>` to reopen). |
 | `measure_current_offset.py` | Stand-alone offset check (every run also measures its own): AWG on at 0 V, scope at run settings: prints the current- and voltage-channel offsets (to update the `expected_*` values behind the warning). |
-| `run_parameter_sweep.py` | Grid sweep (settings at the top): every combination of the swept `SETTINGS` × `REPEATS`, repeats as the outer loop, into `<date>\SWEEP_NAME_<HHMM>\`. Resume with `START_RUN`/`RESUME_FOLDER`. After every run the sweep's figures (summary, paper figures, landscape; see below) are remade in a background process (`post_processing.log`), and once more after the last run. |
+| `run_parameter_sweep.py` | Grid sweep (settings at the top): every combination of the swept `SETTINGS` × `REPEATS`, repeats as the outer loop, into `<date>\SWEEP_NAME_<HHMM>\`. Resume with `START_RUN`/`RESUME_FOLDER`. After every run every sweep figure (`total_work_bo/plots/`, see below) are remade in a background process (`post_processing.log`), and once more after the last run. |
 | `plot_sweep_results.py --sweep-folder <folder>` | Sweep summary, no hardware: `sweep_all_runs.csv`, `sweep_best_per_setting.csv` (constraint as `charge_*`), Work reduction vs x (best runs beyond the limit crossed out), absolute Work (log-log, power-law fit → `sweep_power_law_fit.csv`) and constraint charge vs x, best-protocol V, I_P and `∫I_P dt` vs t and t/τ. Unfinished runs are skipped. |
-| `python -m total_work_bo.post_sweep <folder> [--no-landscape] [--refit]` | Every sweep figure at once, no hardware: the sweep summary, the paper figures and the landscape (what the sweep runs after each run). |
-| `python -m total_work_bo.paper_figures <folder>` | Paper-style figures (Nature layout) of a "pu" rise-time sweep: `paper_fig1_summary` (best shape per τ; Work, reduction and U charge vs τ) and `paper_fig2_traces` (BO optimum vs linear rise: V, I, running Work, charge vs t/τ), with the plotted numbers as CSV. |
-| `python -m total_work_bo.landscape <folder> [--refit]` | Protocol landscape of a "pu" rise-time sweep into `<folder>\landscape\`: per τ a GP of W/W_lin and of the U-charge ratio over all measured protocols (cached in `gp_fits.pkl`, refitted per τ when new data arrive); sensitivity per node, PCA of the best shapes, Work and U-charge maps (GP and raw points) on shared and per-τ axes, the line linear → best, leave-one-run-out validation. Needs scikit-learn. |
+| `python -m total_work_bo.plots <folder> [--no-landscape] [--refit]` | Every sweep figure at once, no hardware: the sweep summary, the paper figures, the candidates (spread and shapes) and the landscape (what the sweep runs after each run). Each also alone: `python -m total_work_bo.plots.<module> <folder>`. |
+| `python -m total_work_bo.plots.paper_figures <folder>` | Paper-style figures (Nature layout) of a "pu" rise-time sweep: `paper_fig1_summary` (best shape per τ; Work, reduction and U charge vs τ) and `paper_fig2_traces` (BO optimum vs linear rise: V, I, running Work, charge vs t/τ), with the plotted numbers as CSV. |
+| `python -m total_work_bo.plots.candidates <folder>` | The confirmed candidates at each τ (5 per run × repeats, e.g. 15). `candidates_spread`: how close their performance is — W vs U charge per τ (mean ± sd of 5 measurements, each run's U limit dashed), then W relative to the best and U charge / linear vs τ, against the measurement noise. `candidates_shapes`: how different their shapes are — measured V_P(t/τ) of the best, the near-optimal ones (meet the U limit, W within `NEAR_PCT` = 10 % of the best) and the rest, then the RMS shape difference to the best vs the W difference and vs τ, next to best vs linear. Numbers in `candidates_spread_data.csv`, curves in `candidates_shapes_curves.csv`. |
+| `python -m total_work_bo.plots.landscape <folder> [--refit]` | Protocol landscape of a "pu" rise-time sweep into `<folder>\landscape\`: per τ a GP of W/W_lin and of the U-charge ratio over all measured protocols (cached in `gp_fits.pkl`, refitted per τ when new data arrive); sensitivity per node, PCA of the best shapes, Work and U-charge maps (GP and raw points) on shared and per-τ axes, the line linear → best, leave-one-run-out validation. Needs scikit-learn. |
 | `make_evolution_video.py [--history … \| --data-folder …]` | Video of one run, no hardware. |
 
-Every run appends a row to `D:\Ferroelectric_BTO_optimization\run_log_total_work.csv`.
+Every run appends a row to `H:\Ferroelectric_BTO_optimization\run_log_total_work.csv` (the folder is `DATA_ROOT` in `total_work_bo/config.py`).
 
 ## Outputs (per run folder `BO_total_work_<device>_<HHMM>[_<sweep tag>]`)
 
@@ -192,9 +193,9 @@ Every run appends a row to `D:\Ferroelectric_BTO_optimization\run_log_total_work
 | `storage.py` | Run config, history, traces, warm-up, confirmation summary, run log. |
 | `control_panel.py` | Live window with "Stop safely". |
 | `experiment.py` | `run_once`: one whole run. |
-| `sweep.py`, `sweep_summary.py` | Grid sweep; sweep tables and plots. |
-| `post_sweep.py`, `paper_figures.py`, `landscape.py` | Figures remade after each sweep run: all of them, paper figures, protocol landscape. |
-| `video.py` | Evolution video. |
+| `sweep.py`, `sweep_spec.py` | Grid sweep (and the settings window's sweep tab). |
+| `plots/` | Every figure, from saved files only (index in `plots/__init__.py`): `post_sweep.py` (all sweep figures, after each run), `sweep_summary.py`, `paper_figures.py`, `candidates.py`, `landscape.py`, `video.py` (evolution video), `style.py` (shared look). |
+| `post_sweep.py` | Forwards the old `python -m total_work_bo.post_sweep` to `plots/`, for a sweep started before the move; delete when it has finished. |
 
 ## Known caveats
 

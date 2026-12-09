@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import post_sweep
 from .config import ExperimentConfig
 from .settings_store import load_config
 from .experiment import run_once
-from .sweep_summary import summarize_sweep
+from .plots import post_sweep
+from .plots.sweep_summary import summarize_sweep
 from .waveform import build_pund_waveform, build_reset_reference_waveform, linear_controls
 
 
@@ -83,7 +83,7 @@ class Sweep:
 
 def run_sweep(sweep: Sweep, start_run: int = 1, skip_runs: set[int] = frozenset()) -> None:
     """Every run of the sweep (from start_run on, minus skip_runs). After each
-    run the sweep's figures (post_sweep.py: summary, paper figures, landscape)
+    run the sweep's figures (plots/post_sweep.py: every figure of the sweep)
     are remade in the background; after the last, once more in the foreground."""
     sweep.validate()
     print(f"Sweep: {sweep.total_runs} run(s) total. Output folder: {sweep.folder}")

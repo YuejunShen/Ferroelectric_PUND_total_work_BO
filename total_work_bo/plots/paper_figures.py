@@ -1,7 +1,7 @@
 """Paper-style figures (Nature layout, 183 mm wide) for one rise-time sweep
 ("pu" scheme, Work over P's rise).
 
-    python -m total_work_bo.paper_figures <sweep folder>
+    python -m total_work_bo.plots.paper_figures <sweep folder>
 
 Also run automatically after each run of a sweep (post_sweep.py).
 
@@ -34,53 +34,20 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FixedFormatter, FixedLocator, LogLocator, MaxNLocator, NullFormatter
+from matplotlib.ticker import FixedLocator, MaxNLocator
 
-from .analysis import window_cumulative
-from .config import PUNDWaveformConfig
-from .waveform import pund_timing, rise_voltage
+from ..analysis import window_cumulative
+from ..config import PUNDWaveformConfig
+from ..waveform import pund_timing, rise_voltage
+from .style import BLUE, INK2, ORANGE, STYLE, WIDTH_IN, letter, log_ticks, save, tau_colors
 
 PLOT_POINTS = 3000  # per trace in figure 2 (drawing only; integrals use every scope sample)
 # Figure 2 draws I + I_SHIFT_UA on a log axis. Inside the rise the current never goes below
 # about -1.5 uA (BO, long tau); only the first/last ~1 % of t/tau (edge transients of the
 # 20 ns ramps) dip lower and are left undrawn. The grey line marks I = 0.
 I_SHIFT_UA = 2.0
-WIDTH_IN = 183 / 25.4  # Nature double-column width
-INK, INK2 = "#191919", "#666666"
-BLUE, ORANGE = "#257de0", "#f47230"
-STYLE = ({  # applied only while make() draws (plt.rc_context)
-    "font.family": "Arial", "font.size": 7, "axes.labelsize": 7, "xtick.labelsize": 6.5,
-    "ytick.labelsize": 6.5, "legend.fontsize": 6, "axes.linewidth": 0.5, "axes.labelpad": 2,
-    "xtick.direction": "in", "ytick.direction": "in", "xtick.top": True, "ytick.right": True,
-    "xtick.major.size": 2.5, "ytick.major.size": 2.5, "xtick.minor.size": 1.4,
-    "ytick.minor.size": 1.4, "xtick.major.width": 0.5, "ytick.major.width": 0.5,
-    "xtick.minor.width": 0.4, "ytick.minor.width": 0.4, "pdf.fonttype": 42})
 POINT = dict(ls="none", ms=2.8, mfc="none", mew=0.5, alpha=0.7)  # one run
 MEAN = dict(lw=0.9, mec="white", mew=0.4, capsize=1.3, elinewidth=0.6)  # mean over runs
-
-
-def tau_colors(taus):
-    """viridis, reversed: short tau light (stopped before the pale yellow end), long tau dark."""
-    return dict(zip(taus, matplotlib.colormaps["viridis"](np.linspace(0.88, 0, len(taus)))))
-
-
-def log_ticks(axis, lo, hi):
-    majors = [10.0 ** k for k in range(int(np.floor(np.log10(lo))), int(np.ceil(np.log10(hi))) + 1)]
-    axis.set_major_locator(FixedLocator(majors))
-    axis.set_major_formatter(FixedFormatter([f"{m:g}" for m in majors]))
-    axis.set_minor_locator(LogLocator(base=10, subs=np.arange(2, 10)))
-    axis.set_minor_formatter(NullFormatter())
-
-
-def letter(ax, text, x):
-    ax.text(x, 1.0, text, transform=ax.transAxes, fontsize=8, fontweight="bold", va="top", ha="right")
-
-
-def save(fig, name, folder):
-    fig.align_ylabels()
-    for ext, kw in ((".png", {"dpi": 300}), (".pdf", {})):
-        fig.savefig(folder / f"{name}{ext}", **kw)
-    print(folder / f"{name}.png")
 
 
 def load_runs(folder):

@@ -5,7 +5,7 @@ SETTINGS maps a dotted ExperimentConfig path (e.g. "waveform.rise_time_s",
 values (swept). Every combination of the swept values runs REPEATS times,
 repeats as the outer loop, each into its own run folder under SWEEP_FOLDER.
 At the end the sweep summary tables and plots are written there
-(total_work_bo/sweep_summary.py, also runnable as plot_sweep_results.py).
+(total_work_bo/plots/sweep_summary.py, also runnable as plot_sweep_results.py).
 
 python run_parameter_sweep.py --gui runs the sweep set in settings_gui.py's
 Sweep tab instead (last_sweep.json); then the settings below are not used.

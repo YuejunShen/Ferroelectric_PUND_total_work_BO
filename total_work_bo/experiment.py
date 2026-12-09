@@ -13,7 +13,7 @@ from .optimizer import LINEAR_PHASES, BayesianRiseOptimizer
 from .schemes import SCHEMES
 from .storage import (append_run_log, rewrite_history_references, save_confirmation_summary,
                       save_measurement, save_run_config, save_warmup_measurement)
-from .video import default_output_path, make_video
+from .plots.video import default_output_path, make_video
 from .waveform import rise_voltage
 
 

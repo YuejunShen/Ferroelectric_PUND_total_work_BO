@@ -6,6 +6,9 @@ import datetime as dt
 import time
 from pathlib import Path
 
+# Top data folder: one subfolder per day, plus the run log. Change here if the data drive changes.
+DATA_ROOT = Path(r"H:\Ferroelectric_BTO_optimization")
+
 
 @dataclass(frozen=True)
 class InstrumentConfig:
@@ -181,7 +184,7 @@ class ExperimentConfig:
         default_factory=lambda: dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
     )
     data_mother_path: Path = field(
-        default_factory=lambda: Path(r"D:\Ferroelectric_BTO_optimization") / dt.datetime.now().strftime("%Y%m%d")
+        default_factory=lambda: DATA_ROOT / dt.datetime.now().strftime("%Y%m%d")
     )
     scope_capture_periods: int = 1  # AWG periods per capture
     output_on_wait_s: float = 0.05
