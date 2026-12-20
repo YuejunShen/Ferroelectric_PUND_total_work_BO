@@ -8,8 +8,8 @@ Sweep figures (remade after every run of a sweep; post_sweep.py):
                     sweep_best_shapes_overlay / _normalized
   paper_figures.py  "pu" rise-time sweep: paper_fig1_summary, paper_fig2_traces
   candidates.py     "pu" rise-time sweep, the confirmed candidates of all repeats:
-                    candidates_spread (how close W and U charge are) and
-                    candidates_shapes (how different near-optimal shapes are)
+                    candidates (their shapes per tau, and W / optimal W vs
+                    U charge / linear of every candidate)
   landscape.py      "pu" rise-time sweep: GP landscape in <sweep folder>/landscape/
 Per run:
   video.py          bo_evolution_<timestamp>.mp4 (made at the end of each run)

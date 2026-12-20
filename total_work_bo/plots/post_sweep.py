@@ -28,7 +28,7 @@ def make_all(folder, landscape: bool = True, refit: bool = False) -> None:
     folder = Path(folder)
     parts = [("sweep summary", lambda: summarize_sweep(folder)),
              ("paper figures", lambda: paper_figures.make(folder)),
-             ("candidates (spread and shapes)", lambda: candidates.make(folder))]
+             ("candidates", lambda: candidates.make(folder))]
     if landscape:
         parts.append(("landscape", lambda: landscape_module.make(folder, refit)))
     for name, part in parts:

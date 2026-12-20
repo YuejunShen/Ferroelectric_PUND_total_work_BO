@@ -6,11 +6,11 @@
 Also run automatically after each run of a sweep (post_sweep.py).
 
 Writes into the sweep folder:
-  paper_fig1_summary.png/.pdf  (a) best optimal rise shape per tau; sharing the
+  paper_fig1_summary.png/.pdf  (a) best optimal rise shape per tau as measured on the device; sharing the
                                tau axis: (b) Work, (c) Work reduction, (d) U charge
   paper_fig2_traces.png/.pdf   BO optimum (left) and linear rise (right), sharing
                                the t/tau axis: voltage, current, running Work, charge
-  paper_fig1_data.csv, paper_fig2_traces_data.csv   the numbers plotted
+  paper_fig1_data.csv, paper_fig1_shapes_data.csv, paper_fig2_traces_data.csv   the numbers plotted
 
 Figure 1 uses sweep_all_runs.csv (made by the sweep summary): per run, the
 confirmed Work = mean of 5 confirmation measurements of the run's top candidate
@@ -38,7 +38,7 @@ from matplotlib.ticker import FixedLocator, MaxNLocator
 
 from ..analysis import window_cumulative
 from ..config import PUNDWaveformConfig
-from ..waveform import pund_timing, rise_voltage
+from ..waveform import pund_timing
 from .style import BLUE, INK2, ORANGE, STYLE, WIDTH_IN, letter, log_ticks, save, tau_colors
 
 PLOT_POINTS = 3000  # per trace in figure 2 (drawing only; integrals use every scope sample)
@@ -60,6 +60,17 @@ def load_runs(folder):
     d["Q_U_C_m2"] = d.charge  # C/m^2
     d["Q_U_linear_C_m2"] = d.linear_charge
     return d.sort_values(["tau_us", "rep"])
+
+
+def measured_rise(folder, r):
+    """(t/tau, V) of a run's confirmed best shape as it reached the device: the mean
+    over its confirmation repeats of the scope voltage minus the sense-resistor
+    drop (V_CH2 - 50 ohm * I) over P's rise, from the rise_* files."""
+    curves = []
+    for path in (p for p in str(r.rise_files).split(";") if p):
+        rise = pd.read_csv(folder / r.run_folder / Path(path.replace("\\", "/")).name)
+        curves.append((rise.rise_voltage_measured_v - rise.rise_voltage_resistor_v).to_numpy())
+    return rise.rise_time_s.to_numpy() / r.rise_time_s, np.mean(curves, axis=0)
 
 
 def figure1(d, folder):
@@ -87,18 +98,21 @@ def figure1(d, folder):
     taus = sorted(d.tau_us.unique())
     color = tau_colors(taus)
 
-    # (a) best confirmed shape per tau
+    # (a) best confirmed shape per tau, as measured on the device
     s = np.linspace(0, 1, 400)
     amp = d.amplitude_v.iloc[0]
     a.plot(s, amp * s, color=INK2, lw=0.8, ls=(0, (3, 2)), label="Linear")
-    lows = []
+    lows, highs, shapes = [], [amp], []
     for tau in taus:
         r = d[d.tau_us == tau].sort_values("W_pJ").iloc[0]
-        v = rise_voltage(r[[f"V{i}" for i in range(int(r.rise_points))]].to_numpy(float), s, r.rise_basis)
-        a.plot(s, v, color=color[tau], lw=1.0, label=f"{tau:.3g}")
+        s_meas, v = measured_rise(folder, r)
+        a.plot(s_meas, v, color=color[tau], lw=1.0, label=f"{tau:.3g}")
         lows.append(v.min())
-    a.set(xlabel=r"Normalized time $t/\tau$", ylabel=r"Applied voltage $V_{\mathrm{P}}$ (V)", xlim=(0, 1),
-          ylim=(min(lows) - 0.12, amp + 0.08))
+        highs.append(v.max())
+        shapes.append(pd.DataFrame({"tau_us": tau, "rep": r.rep, "t_over_tau": s_meas, "V_device_v": v}))
+    pd.concat(shapes).to_csv(folder / "paper_fig1_shapes_data.csv", index=False)
+    a.set(xlabel=r"Normalized time $t/\tau$", ylabel=r"Voltage on the device $V_{\mathrm{P}}$ (V)", xlim=(0, 1),
+          ylim=(min(lows) - 0.12, max(highs) + 0.08))
     a.legend(title=r"Rise time $\tau$ (µs)", title_fontsize=6, frameon=False, loc="lower right", ncol=3,
              handlelength=1.2, labelspacing=0.2, columnspacing=0.8, borderaxespad=0.3)
     letter(a, "a", -0.13)

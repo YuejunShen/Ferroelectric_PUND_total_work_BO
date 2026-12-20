@@ -3,11 +3,22 @@
 import dataclasses
 from dataclasses import dataclass, field
 import datetime as dt
+import os
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
-# Top data folder: one subfolder per day, plus the run log. Change here if the data drive changes.
-DATA_ROOT = Path(r"H:\Ferroelectric_BTO_optimization")
+# Top data folder on the lab PC: one subfolder per day, plus the run log. Change here if the data drive changes.
+LAB_DATA_ROOT = r"H:\Ferroelectric_BTO_optimization"
+# The data folder used: the lab one, or BTO_DATA_ROOT if set (e.g. a slim copy on a laptop, see slim_data.py).
+DATA_ROOT = Path(os.environ.get("BTO_DATA_ROOT") or LAB_DATA_ROOT)
+
+
+def data_path(path) -> Path:
+    """A path saved in the data (absolute, under LAB_DATA_ROOT), under DATA_ROOT instead."""
+    text = str(path)
+    if text.lower().startswith(LAB_DATA_ROOT.lower()):
+        return DATA_ROOT.joinpath(*PureWindowsPath(text[len(LAB_DATA_ROOT):].lstrip("\\/")).parts)
+    return Path(text)
 
 
 @dataclass(frozen=True)
@@ -129,6 +140,9 @@ class BOConfig:
     # confirm_repeats times each and rank by mean Work. 0 = skip.
     confirm_top: int = 5
     confirm_repeats: int = 5
+    # Every candidate repeat follows its own linear reference; all confirmation
+    # rows share one pooled reference: those plus this many of the last BO-phase ones.
+    confirm_reference_pool: int = 10
     reference_interval: int = 10  # one linear rise per this many BO steps (drift correction; 0 = off)
     reference_window: int = 5  # linear rises averaged into each reference point
     # Feasible: "pu" U_charge <= reference * (1 + this); "cycle" Reset_charge >= reference * (1 - this).
@@ -152,6 +166,8 @@ class BOConfig:
             raise ValueError("max_extra_random_measurements must be >= 0")
         if self.confirm_top < 0 or self.confirm_repeats < 1:
             raise ValueError("confirm_top must be >= 0 and confirm_repeats >= 1")
+        if self.confirm_reference_pool < 0:
+            raise ValueError("confirm_reference_pool must be >= 0")
         if not 0 <= self.charge_relative_tolerance < 1:
             raise ValueError("charge_relative_tolerance must be in [0, 1)")
         if self.constraint_transform not in ("linear", "log_deficit"):
@@ -167,6 +183,16 @@ class BOConfig:
     def reference_measurements(self) -> int:
         """Linear references interleaved into the BO phase (one after each full block)."""
         return self.bo_steps // self.reference_interval if self.reference_interval else 0
+
+    @property
+    def confirmation_references(self) -> int:
+        """Linear references in the confirmation phase: one before every candidate repeat, plus a closing one."""
+        return self.confirm_repeats * self.confirm_top + 1 if self.confirm_top else 0
+
+    @property
+    def confirmation_measurements(self) -> int:
+        """Confirmation-phase measurements: candidate repeats plus their linear references."""
+        return self.confirm_repeats * self.confirm_top + self.confirmation_references
 
     @property
     def total_measurements(self) -> int:

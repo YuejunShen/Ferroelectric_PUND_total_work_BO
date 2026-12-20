@@ -28,6 +28,7 @@ import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FormatStrFormatter, LogLocator, NullFormatter
 
+from ..config import data_path
 from ..schemes import SCHEMES
 
 SETTINGS = ["rise_basis", "rise_points", "rise_time_s", "amplitude_v"]
@@ -140,7 +141,7 @@ def best_per_setting(runs: pd.DataFrame, settings: list[str]) -> pd.DataFrame:
 def _mean_rise(files: str, area_m2: float):
     """Time, voltage, I_P and integral(I_P dt)/area averaged over the rise
     files, over the whole rise window."""
-    traces = [pd.read_csv(path) for path in files.split(";") if path]
+    traces = [pd.read_csv(data_path(path)) for path in files.split(";") if path]
     t = traces[0]["rise_time_s"].to_numpy()
     voltage, current = (np.mean([trace[column].to_numpy() for trace in traces], axis=0)
                         for column in ("rise_voltage_v", "rise_current_a"))

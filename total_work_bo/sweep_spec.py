@@ -118,12 +118,11 @@ def estimate_run_seconds(cfg: ExperimentConfig, initial_warmup: bool = False) ->
     bo, waveform = cfg.bo, cfg.waveform
     period_us = pund_timing(waveform).period_duration_s * 1e6 * cfg.scope_capture_periods
     measure = MEASURE_BASE_S + MEASURE_PER_PERIOD_US_S * period_us
-    confirm = bo.confirm_repeats * (bo.confirm_top + 1) + 1 if bo.confirm_top else 0
-    rows = bo.total_measurements + confirm
+    rows = bo.total_measurements + bo.confirmation_measurements
     plain = (cfg.warmup_repeats + (cfg.initial_warmup_repeats if initial_warmup else 0)
              + rows - bo.bo_steps)
     if waveform.scheme == "cycle":  # a reset reference before every linear rise
-        plain += bo.linear_repeats + bo.reference_measurements + (bo.confirm_repeats + 1 if bo.confirm_top else 0)
+        plain += bo.linear_repeats + bo.reference_measurements + bo.confirmation_references
     return OFFSETS_S + plain * measure + bo.bo_steps * (measure + BO_STEP_EXTRA_S) + rows * VIDEO_PER_FRAME_S
 
 

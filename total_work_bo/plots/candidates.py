@@ -1,5 +1,5 @@
-"""The confirmed candidates of a "pu" rise-time sweep: how close their
-performance is and how different their shapes are, per rise time.
+"""The confirmed candidates of a "pu" rise-time sweep: their shapes, and how
+close their Work and U charge are, in one figure.
 
     python -m total_work_bo.plots.candidates <sweep folder>
 
@@ -12,27 +12,21 @@ Work W (over P's rise) and U charge (integral(I_U dt)/A), and its shape: the
 device voltage V_P(s) over P's rise (s = t/tau; scope voltage minus the sense
 resistor drop, as in W), averaged over its 5 measurements.
 
-"Best" at a tau = lowest W among the candidates meeting the U limit (mean <=
-1.02 x linear), over all repeats. "Near-optimal" = meets the limit and W
-within NEAR_PCT of the best.
+"Best" (optimal) at a tau = lowest W among the candidates meeting the U limit
+(mean <= 1.02 x linear), over all repeats. "Near-optimal" = meets the limit
+and W within NEAR_PCT of the best.
 
 Writes into the sweep folder:
-  candidates_spread.png/.pdf -- performance
-    top: one panel per tau, W vs U charge of every candidate (mean +/- sd);
-         colour = repeat, filled = meets the U limit, black-edged = the run's
-         result (rank 1); dashed = each run's U limit
-    (a) W relative to the best, (b) U charge / linear, every candidate vs
-        tau; grey band = measurement noise (median sd of 5 measurements)
-  candidates_shapes.png/.pdf -- shapes
-    top: one panel per tau, V_P(s) of the best (black), the near-optimal ones
-         (colour = repeat), the other candidates meeting the limit (light
-         grey) and the linear rise (dashed)
-    (a) shape difference to the best (RMS over s of the V_P difference) vs W
-        difference, every candidate meeting the limit, colour = tau
-    (b) the same difference vs tau, next to how far the best is from the
-        linear rise (the size of what BO changed)
-  candidates_spread_data.csv   one row per candidate: performance and shape differences
-  candidates_shapes_curves.csv the V_P(s) curves drawn (measured and commanded)
+  candidates.png/.pdf
+    (a) one panel per tau: V_P(s) of the best (black), the near-optimal
+        candidates (colour of that tau), the other candidates meeting the
+        limit (grey) and the linear rise (dashed)
+    (b) every candidate of every run: U charge / the linear rise's (same run,
+        same tau) vs W / the best W at its tau, all repeats together, every
+        candidate alike; colour = tau; one typical error bar (sd of 5
+        measurements); the U limit and the near-optimal band marked
+  candidates_data.csv    one row per candidate: performance and shape differences to the best
+  candidates_curves.csv  the V_P(s) curves drawn (measured and commanded)
 Unfinished runs (no confirm_summary yet) are left out.
 """
 import json
@@ -44,15 +38,16 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
 from ..waveform import rise_voltage
-from .style import INK, INK2, STYLE, WIDTH_IN, letter, log_ticks, repeat_color, save, tau_colors
+from .style import INK, INK2, STYLE, WIDTH_IN, letter, save, tau_colors
 
 COLUMNS = 5  # tau panels per row
 NEAR_PCT = 10.0  # near-optimal: meets the U limit and W within this % of the best
 S = np.linspace(0, 1, 201)  # s = t/tau where shapes are compared and drawn
-NOISE_GREY, OTHER_GREY = "#d9d9d9", "#c4c4c4"
+OTHER_GREY, NEAR_FILL = "#c4c4c4", "#ececec"
 
 
 # ---------------------------------------------------------------- data
@@ -124,9 +119,10 @@ def _compare(d: pd.DataFrame, shapes: dict) -> None:
     """Adds to d: W relative to the best at its tau, near-optimal, and the shape differences to the best."""
     best = d[d.meets_target].groupby("tau_us").W_pJ.idxmin()
     d["is_best"] = d.index.isin(best.values)
-    d["dW_vs_best_pct"] = 100 * (d.W_pJ / d.tau_us.map(d.loc[best.values].set_index("tau_us").W_pJ) - 1)
-    d["near_optimal"] = d.meets_target & (d.dW_vs_best_pct <= NEAR_PCT)
-    d["W_sd_pct"] = 100 * d.W_sd_pJ / d.W_pJ
+    best_w = d.tau_us.map(d.loc[best.values].set_index("tau_us").W_pJ)
+    d["W_over_best"] = d.W_pJ / best_w
+    d["W_over_best_sd"] = d.W_sd_pJ / best_w
+    d["near_optimal"] = d.meets_target & (d.W_over_best <= 1 + NEAR_PCT / 100)
     measured, commanded = shapes["measured"], shapes["commanded"]
     ref = d.tau_us.map(best)  # row of the best at each candidate's tau (NaN: none meets the limit there)
     for column, curves, metric in (("shape_rms_v", measured, _rms),
@@ -137,132 +133,17 @@ def _compare(d: pd.DataFrame, shapes: dict) -> None:
                                  for t, b in zip(d.tau_us, ref)]
 
 
-# ---------------------------------------------------------------- shared drawing
+# ---------------------------------------------------------------- figure
 
-def _tau_grid(fig, taus, top):
-    rows = int(np.ceil(len(taus) / COLUMNS))
-    outer = fig.add_gridspec(2, 1, height_ratios=[1.55 * rows, 1.75], hspace=0.32,
-                             left=0.07, right=0.985, bottom=0.075, top=top)
-    grid = outer[0].subgridspec(rows, COLUMNS, hspace=0.75, wspace=0.42)
-    axes = [fig.add_subplot(grid[i // COLUMNS, i % COLUMNS]) for i in range(len(taus))]
-    a, b = (fig.add_subplot(spec) for spec in outer[1].subgridspec(1, 2, wspace=0.3))
-    return axes, a, b
-
-
-def _figure_height(taus):
-    return 1.55 * int(np.ceil(len(taus) / COLUMNS)) + 2.15
-
-
-def _tau_axis(ax, taus):
-    lo, hi = min(taus), max(taus)
-    ax.set_xscale("log")
-    ax.set_xlim(lo / 1.35, hi * 1.35)
-    log_ticks(ax.xaxis, lo, hi)
-    ax.set_xlabel(r"Rise time $\tau$ (µs)")
-
-
-def _jitter(d, jitter=0.035):
-    """tau with the repeats side by side (log axis)."""
-    reps = sorted(d.rep.unique())
-    offset = d.rep.map({r: jitter * (i - (len(reps) - 1) / 2) for i, r in enumerate(reps)})
-    return d.tau_us * 10 ** offset
-
-
-def _repeat_handles(d):
-    return [Line2D([], [], ls="none", marker="o", ms=3.4, mfc=repeat_color(r), mec=repeat_color(r),
-                   label=f"Repeat {r}") for r in sorted(d.rep.unique())]
-
-
-def _legend(fig, handles):
-    fig.legend(handles=handles, loc="upper center", ncol=(len(handles) + 1) // 2, frameon=False, fontsize=6,
-               handletextpad=0.3, columnspacing=1.1, bbox_to_anchor=(0.53, 1.0))
-
-
-# ---------------------------------------------------------------- performance figure
-
-def _spread_panel(ax, g, tau):
-    for rep, r in g.groupby("rep"):
-        color = repeat_color(rep)
-        ax.axvline(r.U_limit_mC_m2.iloc[0], color=color, lw=0.5, ls=(0, (3, 2)), alpha=0.8, zorder=1)
-        for _, c in r.iterrows():
-            ax.errorbar(c.Q_U_mC_m2, c.W_pJ, xerr=c.Q_U_sd_mC_m2, yerr=c.W_sd_pJ, color=color, lw=0, elinewidth=0.5,
-                        capsize=0, zorder=2)
-            first = c["rank"] == 1
-            ax.plot(c.Q_U_mC_m2, c.W_pJ, "o", ms=4.2 if first else 3, mew=0.8 if first else 0.6,
-                    mec=INK if first else color, mfc=color if c.meets_target else "white", zorder=4 if first else 3)
-    # range (max/min - 1) over every candidate at this tau, including those above the U limit
-    spread_w = 100 * (g.W_pJ.max() - g.W_pJ.min()) / g.W_pJ.min()
-    spread_u = 100 * (g.Q_U_mC_m2.max() - g.Q_U_mC_m2.min()) / g.Q_U_mC_m2.min()
-    ax.set_title(f"τ = {tau:.3g} µs  ({len(g)} candidates)\nrange: W {spread_w:.1f} %, U {spread_u:.1f} %",
-                 fontsize=6, pad=2, linespacing=1.15)
-    ax.xaxis.set_major_locator(MaxNLocator(3))
-    ax.yaxis.set_major_locator(MaxNLocator(4))
-    ax.ticklabel_format(useOffset=False)
-    ax.margins(x=0.12, y=0.12)
-
-
-def _strip(ax, d, column, noise):
-    """Every candidate vs tau, repeats side by side; noise = half width of the grey band per tau."""
-    taus = sorted(d.tau_us.unique())
-    ax.fill_between(taus, -noise, noise, color=NOISE_GREY, lw=0, zorder=0)
-    x = _jitter(d)
-    for rep, r in d.groupby("rep"):
-        color = repeat_color(rep)
-        for meets, mfc in ((True, color), (False, "white")):
-            s = r[r.meets_target == meets]
-            ax.plot(x[s.index], s[column], "o", ms=2.6, mew=0.5, mec=color, mfc=mfc, ls="none", zorder=3)
-        top = r[r["rank"] == 1]
-        ax.plot(x[top.index], top[column], "o", ms=3.4, mew=0.7, mec=INK, mfc=color, ls="none", zorder=4)
-    _tau_axis(ax, taus)
-
-
-def figure_spread(d, folder):
-    taus = sorted(d.tau_us.unique())
-    fig = plt.figure(figsize=(WIDTH_IN, _figure_height(taus)))
-    axes, a, b = _tau_grid(fig, taus, top=0.9)
-    for i, (ax, tau) in enumerate(zip(axes, taus)):
-        _spread_panel(ax, d[d.tau_us == tau], tau)
-        if i % COLUMNS == 0:
-            ax.set_ylabel("W (pJ)")
-        if i >= len(taus) - COLUMNS:
-            ax.set_xlabel(r"$\int I_{\mathrm{U}}\,\mathrm{d}t\,/A$ (mC m$^{-2}$)")
-
-    noise = d.groupby("tau_us")
-    _strip(a, d, "dW_vs_best_pct", noise.W_sd_pct.median().reindex(taus).to_numpy())
-    a.axhline(0, color=INK2, lw=0.5)
-    a.set_ylabel(r"$W/W_{\mathrm{best}} - 1$ (%)")
-    letter(a, "a", -0.08)
-
-    _strip(b, d.assign(U_pct=100 * (d.U_over_linear - 1)), "U_pct",
-           100 * noise.U_over_linear_sd.median().reindex(taus).to_numpy())
-    limit = d.U_limit_over_linear.iloc[0]
-    b.axhline(100 * (limit - 1), color=INK, lw=0.6, ls=(0, (3, 2)))
-    b.axhline(0, color=INK2, lw=0.5)
-    b.set_ylabel(r"$Q_{\mathrm{U}}/Q_{\mathrm{U,lin}} - 1$ (%)")
-    b.yaxis.set_label_coords(-0.065, 0.5)  # fixed: save()'s align_ylabels would move it into panel a
-    letter(b, "b", -0.08)
-
-    _legend(fig, _repeat_handles(d) + [
-        Line2D([], [], ls="none", marker="o", ms=3.4, mfc="white", mec=INK2, label="Above the U limit"),
-        Line2D([], [], ls="none", marker="o", ms=4.2, mfc=INK2, mec=INK, mew=0.8, label="Run's result (rank 1)"),
-        Line2D([], [], color=INK2, lw=0.5, ls=(0, (3, 2)), label="Run's U limit (top panels)"),
-        Line2D([], [], color=INK, lw=0.6, ls=(0, (3, 2)), label=f"U limit {limit:g} × linear (b)"),
-        plt.Rectangle((0, 0), 1, 1, fc=NOISE_GREY, ec="none", label="Measurement noise ±1 sd (a, b)")])
-    save(fig, "candidates_spread", folder)
-    plt.close(fig)
-
-
-# ---------------------------------------------------------------- shape figure
-
-def _shape_panel(ax, g, shapes, tau):
+def _shape_panel(ax, g, shapes, tau, color):
     measured = shapes["measured"]
     ax.plot(S, shapes["linear"][tau], color=INK2, lw=0.7, ls=(0, (3, 2)), zorder=1)
-    for i, c in g[g.meets_target & ~g.near_optimal].iterrows():
+    for i in g[g.meets_target & ~g.near_optimal].index:
         ax.plot(S, measured[i], color=OTHER_GREY, lw=0.5, zorder=2)
     near = g[g.near_optimal & ~g.is_best]
-    for i, c in near.iterrows():
-        ax.plot(S, measured[i], color=repeat_color(c.rep), lw=0.8, zorder=3)
-    for i, c in g[g.is_best].iterrows():
+    for i in near.index:
+        ax.plot(S, measured[i], color=color, lw=0.9, zorder=3)
+    for i in g[g.is_best].index:
         ax.plot(S, measured[i], color=INK, lw=1.3, zorder=4)
     if near.empty:
         text = f"none other within {NEAR_PCT:g} %"
@@ -274,73 +155,96 @@ def _shape_panel(ax, g, shapes, tau):
     ax.yaxis.set_major_locator(MaxNLocator(4))
 
 
-def figure_shapes(d, shapes, folder):
+def _scatter(ax, d, colors):
+    limit = d.U_limit_over_linear.iloc[0]
+    lo_x = min(d.U_over_linear.min(), 1.0)
+    ax.fill_between([lo_x - 1, limit], 1, 1 + NEAR_PCT / 100, color=NEAR_FILL, lw=0, zorder=0)
+    ax.axvline(limit, color=INK, lw=0.6, ls=(0, (3, 2)), zorder=1)
+    ax.axhline(1, color=INK2, lw=0.5, zorder=1)
+    for tau, s in d.groupby("tau_us"):
+        ax.scatter(s.U_over_linear, s.W_over_best, marker="o", s=14, c=[colors[tau]], edgecolors="white",
+                   linewidths=0.3, zorder=3)
+    ax.set_xlim(lo_x - 0.002, max(d.U_over_linear.max(), limit) + 0.004)
+    top = d.W_over_best.max()
+    ax.set_ylim(min(d.W_over_best.min(), 1) - 0.03, top + 0.05)
+    # one typical error bar (median sd of a candidate's 5 measurements) instead of one per point
+    x0 = lo_x - 0.001 + d.U_over_linear_sd.median()  # left end of the bar just inside the axis
+    ax.errorbar(x0, top - 0.06, xerr=d.U_over_linear_sd.median(), yerr=d.W_over_best_sd.median(), fmt="none",
+                ecolor=INK2, elinewidth=0.7, capsize=1.5)
+    ax.text(x0, top - 0.035, "typical ±1 sd\n(5 measurements)", ha="center", va="bottom", fontsize=5.5, color=INK2)
+    ax.text(limit, 0.985, f" U limit {limit:g}", transform=ax.get_xaxis_transform(), ha="left", va="top",
+            fontsize=5.5, color=INK)
+    ax.set_xlabel(r"U charge / linear rise's (same run and $\tau$):  $Q_{\mathrm{U}}/Q_{\mathrm{U,lin}}$")
+    ax.set_ylabel(r"Work / optimal Work at that $\tau$:  $W/W_{\mathrm{best}}$")
+
+
+def _line_key(ax):
+    """Key of the shape panels (a), in the empty slot of their grid."""
+    ax.legend(handles=[Line2D([], [], color=INK, lw=1.3, label="Best: lowest W\nmeeting the U limit"),
+                       Line2D([], [], color=INK2, lw=0.9, label=f"Near-optimal: meets\nthe limit, W ≤ best + {NEAR_PCT:g} %\n"
+                                                             "(colour of its τ)"),
+                       Line2D([], [], color=OTHER_GREY, lw=0.8, label="Other candidates\nmeeting the limit"),
+                       Line2D([], [], color=INK2, lw=0.7, ls=(0, (3, 2)), label="Linear rise (measured)")],
+              loc="center left", frameon=False, fontsize=5.5, handlelength=1.6, borderaxespad=0,
+              handletextpad=0.4, labelspacing=0.6)
+
+
+def _scatter_key(ax, d, taus, colors):
+    """Key of the scatter (b), to its right."""
+    limit = d.U_limit_over_linear.iloc[0]
+    first = ax.legend(handles=[Line2D([], [], ls="none", marker="o", ms=3.5, mfc=INK2, mec=INK2,
+                                      label=f"Candidate ({d.rep.nunique()} repeats together)"),
+                               Patch(fc=NEAR_FILL, ec="none", label=f"Near-optimal region\n(W ≤ best + {NEAR_PCT:g} %)"),
+                         Line2D([], [], color=INK, lw=0.6, ls=(0, (3, 2)), label=f"U limit ({limit:g} × linear)")],
+                      loc="upper left", frameon=False, fontsize=5.5, borderaxespad=0, handletextpad=0.4,
+                      labelspacing=0.5)
+    ax.add_artist(first)
+    ax.legend(handles=[Line2D([], [], ls="none", marker="o", ms=3.5, mfc=colors[t], mec=colors[t], label=f"{t:.3g}")
+                       for t in taus], title=r"Colour: $\tau$ (µs)", title_fontsize=5.5, loc="lower left", ncol=3,
+              frameon=False, fontsize=5.5, borderaxespad=0, handletextpad=0.1, columnspacing=0.5)
+
+
+def figure(d, shapes, folder):
     taus = sorted(d.tau_us.unique())
-    fig = plt.figure(figsize=(WIDTH_IN, _figure_height(taus)))
-    axes, a, b = _tau_grid(fig, taus, top=0.9)
-    lims = [min(min(v.min() for v in shapes["measured"].values()), min(v.min() for v in shapes["linear"].values())),
-            max(max(v.max() for v in shapes["measured"].values()), max(v.max() for v in shapes["linear"].values()))]
-    pad = 0.05 * (lims[1] - lims[0])
-    for i, (ax, tau) in enumerate(zip(axes, taus)):
-        _shape_panel(ax, d[d.tau_us == tau], shapes, tau)
-        ax.set_ylim(lims[0] - pad, lims[1] + pad)  # same V axis for every tau
+    colors = tau_colors(taus)
+    rows = int(np.ceil((len(taus) + 1) / COLUMNS))  # + 1: a slot for the key
+    height = 1.55 * rows + 2.9
+    fig = plt.figure(figsize=(WIDTH_IN, height))
+    outer = fig.add_gridspec(2, 1, height_ratios=[1.55 * rows, 2.5], hspace=0.28,
+                             left=0.07, right=0.985, bottom=0.4 / height, top=1 - 0.32 / height)
+    grid = outer[0].subgridspec(rows, COLUMNS, hspace=0.75, wspace=0.42)
+    measured = list(shapes["measured"].values()) + list(shapes["linear"].values())
+    lo, hi = min(v.min() for v in measured), max(v.max() for v in measured)
+    pad = 0.05 * (hi - lo)
+    for i, tau in enumerate(taus):
+        ax = fig.add_subplot(grid[i // COLUMNS, i % COLUMNS])
+        _shape_panel(ax, d[d.tau_us == tau], shapes, tau, colors[tau])
+        ax.set_ylim(lo - pad, hi + pad)  # same V axis for every tau
         if i % COLUMNS == 0:
             ax.set_ylabel(r"$V_{\mathrm{P}}$ (V)")
         if i >= len(taus) - COLUMNS:
             ax.set_xlabel(r"$s = t/\tau$")
+        if i == 0:
+            letter(ax, "a", -0.32)
+    key = fig.add_subplot(grid[len(taus) // COLUMNS, len(taus) % COLUMNS])
+    key.axis("off")
+    _line_key(key)
 
-    others = d[d.meets_target & ~d.is_best]
-    colors = tau_colors(taus)
-    for tau, g in others.groupby("tau_us"):
-        for near, mfc in ((True, colors[tau]), (False, "white")):
-            s = g[g.near_optimal == near]
-            a.plot(s.dW_vs_best_pct, s.shape_rms_v, "o", ms=3, mew=0.6, mec=colors[tau], mfc=mfc, ls="none")
-    a.axvline(NEAR_PCT, color=INK2, lw=0.5, ls=(0, (1, 1.5)))
-    a.set(xlabel=r"$W/W_{\mathrm{best}} - 1$ (%)", ylabel=r"RMS$_s$ $\Delta V_{\mathrm{P}}$ to the best (V)")
-    a.set_xlim(left=-1)
-    a.set_ylim(0, 1.3 * others.shape_rms_v.max())  # headroom for the note at the top
-    amplitude = d.amplitude_v.iloc[0]
-    a.secondary_yaxis("right", functions=(lambda v: 100 * v / amplitude, lambda p: p * amplitude / 100)).set_ylabel(
-        f"% of the {amplitude:g} V amplitude", fontsize=6)
-    a.text(0.02, 0.97, f"Shape repeatability (5 measurements\nof one candidate): "
-                       f"{1e3 * d.shape_repeatability_v.median():.1f} mV RMS",
-           transform=a.transAxes, ha="left", va="top", fontsize=5.5, color=INK2)
-    a.legend(handles=[Line2D([], [], ls="none", marker="o", ms=3, mfc=colors[t], mec=colors[t], label=f"{t:.3g}")
-                      for t in taus], title=r"$\tau$ (µs)", title_fontsize=6, ncol=int(np.ceil(len(taus) / 2)),
-             loc="lower right", frameon=False, handletextpad=0.1, columnspacing=0.6, fontsize=5.5)
-    letter(a, "a", -0.08)
-
-    x = _jitter(others)
-    for rep, r in others.groupby("rep"):
-        color = repeat_color(rep)
-        for near, mfc in ((True, color), (False, "white")):
-            s = r[r.near_optimal == near]
-            b.plot(x[s.index], s.shape_rms_v, "o", ms=2.8, mew=0.6, mec=color, mfc=mfc, ls="none", zorder=3)
-    lin = d[d.is_best].sort_values("tau_us")
-    b.plot(lin.tau_us, lin.best_to_linear_rms_v, color=INK, lw=0.8, marker="s", ms=2.8, mfc="white", mew=0.7,
-           zorder=2)
-    b.set_ylim(bottom=0)
-    b.set_ylabel(r"RMS$_s$ $\Delta V_{\mathrm{P}}$ (V)")
-    b.yaxis.set_label_coords(-0.065, 0.5)
-    _tau_axis(b, taus)
-    letter(b, "b", -0.08)
-
-    _legend(fig, _repeat_handles(d) + [
-        Line2D([], [], color=INK, lw=1.3, label="Best (lowest W meeting the U limit)"),
-        Line2D([], [], color=OTHER_GREY, lw=0.8, label=f"Meets the limit, W > {NEAR_PCT:g} % above the best"),
-        Line2D([], [], color=INK2, lw=0.7, ls=(0, (3, 2)), label="Linear rise (measured)"),
-        Line2D([], [], ls="none", marker="o", ms=3, mfc=INK2, mec=INK2,
-               label=f"Near-optimal (W ≤ best + {NEAR_PCT:g} %)  (a, b)"),
-        Line2D([], [], ls="none", marker="o", ms=3, mfc="white", mec=INK2, label="Further from the best (a, b)"),
-        Line2D([], [], color=INK, lw=0.8, marker="s", ms=2.8, mfc="white", label="Best vs linear rise (b)")])
-    save(fig, "candidates_shapes", folder)
+    below = outer[1].subgridspec(1, 2, width_ratios=[3.2, 1], wspace=0.06)
+    b = fig.add_subplot(below[0])
+    _scatter(b, d, colors)
+    letter(b, "b", -0.06)
+    key = fig.add_subplot(below[1])
+    key.axis("off")
+    _scatter_key(key, d, taus, colors)
+    save(fig, "candidates", folder)
     plt.close(fig)
 
 
 # ---------------------------------------------------------------- entry
 
 def make(folder):
-    """Both figures and their data; draws in the paper style only."""
+    """The figure and its data; draws in the paper style only."""
     with plt.rc_context(STYLE):
         return _make(Path(folder))
 
@@ -357,24 +261,22 @@ def _make(folder):
     if not d.meets_target.any():
         print("candidates: skipped -- no candidate has met the U limit yet")
         return
-    d.drop(columns=fixed).to_csv(folder / "candidates_spread_data.csv", index=False)
+    d.drop(columns=fixed).to_csv(folder / "candidates_data.csv", index=False)
     pd.concat([pd.DataFrame({"tau_us": c.tau_us, "rep": c.rep, "candidate": c.candidate, "s": S,
                              "V_measured_v": shapes["measured"][i], "V_commanded_v": shapes["commanded"][i]})
-               for i, c in d.iterrows()]).to_csv(folder / "candidates_shapes_curves.csv", index=False)
-    table = d.groupby("tau_us").agg(n=("W_pJ", "size"), meet=("meets_target", "sum"),
-                                    near=("near_optimal", "sum"), W_range_pct=("dW_vs_best_pct", "max"),
-                                    noise_W_pct=("W_sd_pct", "median"),
-                                    near_shape_rms_v=("shape_rms_v", lambda v: v[d.loc[v.index].near_optimal
-                                                                                 & ~d.loc[v.index].is_best].median()),
-                                    best_to_linear_rms_v=("best_to_linear_rms_v", "first"))
+               for i, c in d.iterrows()]).to_csv(folder / "candidates_curves.csv", index=False)
+    near = d[d.near_optimal]
+    table = near.groupby("tau_us").agg(near=("W_pJ", "size"), W_over_best_max=("W_over_best", "max"),
+                                       U_over_linear_min=("U_over_linear", "min"),
+                                       U_over_linear_max=("U_over_linear", "max"),
+                                       shape_rms_v_max=("shape_rms_v", "max"))
     print(table.round(3).to_string())
-    figure_spread(d, folder)
-    figure_shapes(d, shapes, folder)
+    figure(d, shapes, folder)
 
 
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Candidate performance and shapes, per rise time.")
+    parser = argparse.ArgumentParser(description="Candidate shapes and their Work / U charge, per rise time.")
     parser.add_argument("sweep_folder", type=Path)
     make(parser.parse_args().sweep_folder)

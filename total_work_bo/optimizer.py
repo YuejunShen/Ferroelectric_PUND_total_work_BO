@@ -31,8 +31,10 @@ if sys.platform == "win32" and xopt is not None:
     _botorch_timeout.threadpool_limits = lambda *args, **kwargs: nullcontext()
 
 # "linear rise": initial phase; "linear reference": drift references in the
-# BO phase; "confirmation reference": one per confirmation round.
+# BO phase; "confirmation reference": one before every candidate repeat.
 LINEAR_PHASES = ("linear rise", "linear reference", "confirmation reference")
+# The linear rises behind the initial and BO phases' rolling reference.
+SEARCH_LINEAR_PHASES = ("linear rise", "linear reference")
 # Re-measurements after BO (see BOConfig.confirm_top); not BO results themselves.
 CONFIRMATION_PHASES = ("confirmation", "confirmation reference")
 
@@ -64,6 +66,9 @@ class BayesianRiseOptimizer:
     # (evaluation index, Work, constraint target, reset dissipation) of the
     # linear-rise reference; see _fit_reference.
     _reference: tuple | None = field(default=None, init=False, repr=False)
+    # (Work, constraint target, reset dissipation) shared by every confirmation
+    # row once a confirmation reference exists; see _fit_reference.
+    _pooled: tuple | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self):
         if xopt is None:
@@ -267,16 +272,18 @@ class BayesianRiseOptimizer:
         reference_interval = 0: the mean of every linear rise so far.
         Otherwise a centered mean of reference_window consecutive linear
         rises, interpolated between them and held flat after the newest, so
-        each row is compared with the device as it was when measured."""
-        linear = self.data[self.data["phase"].isin(LINEAR_PHASES)]
-        if self._cycle:
-            reset = linear["Reset_ref_work"].to_numpy(dtype=float) / 2.0
-            work = linear["Period_work"].to_numpy(dtype=float) - reset
-            target = linear["Reset_ref_charge"].to_numpy(dtype=float)
-        else:
-            work = linear["Work"].to_numpy(dtype=float)
-            target = linear["U_charge"].to_numpy(dtype=float)
-            reset = np.zeros_like(work)
+        each row is compared with the device as it was when measured.
+        Confirmation rows instead share one pooled reference: the mean of every
+        confirmation reference and the last confirm_reference_pool BO-phase
+        linear rises, so no single reference's noise moves a candidate's ratio."""
+        linear = self.data[self.data["phase"].isin(SEARCH_LINEAR_PHASES)]
+        work, target, reset = self._reference_values(linear)
+        confirm = self.data[self.data["phase"] == "confirmation reference"]
+        self._pooled = None
+        if not confirm.empty:
+            pool = self.bo_cfg.confirm_reference_pool
+            pooled = pd.concat([linear.tail(pool) if pool else linear.iloc[:0], confirm])
+            self._pooled = tuple(float(values.mean()) for values in self._reference_values(pooled))
         if self.bo_cfg.reference_interval == 0:
             evaluations = np.zeros(1)
             work, target, reset = (np.array([values.mean()]) for values in (work, target, reset))
@@ -287,6 +294,18 @@ class BayesianRiseOptimizer:
         self._reference = (evaluations, work, target, reset)
         self.norm_threshold = self._capped(self.limit_factor)
 
+    def _reference_values(self, linear: pd.DataFrame) -> tuple:
+        """(Work, constraint target, reset dissipation) of linear-rise rows.
+        "pu": Work and U_charge. "cycle": reset dissipation = half the
+        reference period's work; Work = period work minus it; target = the
+        reference period's reset charge."""
+        if self._cycle:
+            reset = linear["Reset_ref_work"].to_numpy(dtype=float) / 2.0
+            return (linear["Period_work"].to_numpy(dtype=float) - reset,
+                    linear["Reset_ref_charge"].to_numpy(dtype=float), reset)
+        work = linear["Work"].to_numpy(dtype=float)
+        return work, linear["U_charge"].to_numpy(dtype=float), np.zeros_like(work)
+
     def _normalized(self, data: pd.DataFrame) -> pd.DataFrame:
         """data with Work ("cycle": period work - reset dissipation) and the
         constraint normalized against each row's own reference. "feasible"
@@ -295,8 +314,11 @@ class BayesianRiseOptimizer:
         at = data.index.to_numpy(dtype=float)
         work_target = np.interp(at, evaluations, work_reference)
         target = np.interp(at, evaluations, target_reference)
+        reset = np.interp(at, evaluations, reset_reference)
+        if self._pooled is not None:
+            confirming = data["phase"].isin(CONFIRMATION_PHASES).to_numpy()
+            work_target[confirming], target[confirming], reset[confirming] = self._pooled
         if self._cycle:
-            reset = np.interp(at, evaluations, reset_reference)
             data = data.assign(Reset_dissipation=reset, Work=data["Period_work"].to_numpy(dtype=float) - reset)
         work_scale = np.where(work_target != 0.0, np.abs(work_target), 1.0)
         scale = np.where(target != 0.0, np.abs(target), 1.0)
@@ -324,14 +346,15 @@ class BayesianRiseOptimizer:
 
     def confirmation_plan(self, candidates: pd.DataFrame) -> list:
         """(protocol, candidate number or None for a linear rise) in measuring
-        order: confirm_repeats rounds of one linear rise plus every candidate
-        in a freshly shuffled order (so neither drift nor the previous pulse
-        favors one), then a closing linear rise."""
+        order: confirm_repeats rounds of every candidate in a freshly shuffled
+        order (so neither drift nor the previous pulse favors one), each right
+        after its own linear rise (so references and candidates alternate and
+        see the same drift and pulse history), then a closing linear rise."""
         protocols = candidates[self.input_names].to_numpy(dtype=float)
         plan = []
         for _ in range(self.bo_cfg.confirm_repeats):
-            plan.append((self._linear_shape(), None))
             for index in self._rng.permutation(len(candidates)):
+                plan.append((self._linear_shape(), None))
                 plan.append((protocols[index], int(candidates["candidate"].iloc[index])))
         plan.append((self._linear_shape(), None))
         return plan

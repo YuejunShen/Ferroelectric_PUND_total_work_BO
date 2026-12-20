@@ -37,6 +37,10 @@ Figures (paper style) and tables written next to this script:
   fig6_U_landscape_shared_axes, fig6b_U_landscape_local_axes   GP U charge / linear on the same
                     planes (blue below the 1.02 limit, white at it, red above)
   fig7_U_raw_points_shared_axes, fig7b_U_raw_points_local_axes   the measured U charge, no GP
+  fig8_W_sd_shared_axes, fig8b_W_sd_local_axes, fig9_U_sd_shared_axes, fig9b_U_sd_local_axes
+                    GP sd of W/W_lin and of the U ratio on the same planes (the landscape's own
+                    uncertainty: fitted noise removed; first order from the log GPs), with the
+                    feasibility boundary and the edge of the mean maps' grey mask
   fig4_lines        GP along the straight line linear rise -> best shape, with the measured ends
   sensitivity.csv, pca_components.csv, pca_scores.csv, local_pca_components.csv, gp_summary.csv,
   between_run_optima.csv,
@@ -53,7 +57,7 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-from matplotlib.colors import Normalize, TwoSlopeNorm
+from matplotlib.colors import LogNorm, Normalize, TwoSlopeNorm
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from sklearn.exceptions import ConvergenceWarning
@@ -143,6 +147,25 @@ def predict(gps, X):
     gw, gu = gps
     mw, sw = gw.predict(X, return_std=True)
     return np.exp(mw) - W_SHIFT, sw, np.exp(gu.predict(X))
+
+
+def _latent_sd(gp, X):
+    """GP mean and sd of the fitted (log) quantity at X, the fitted white noise
+    (repeat scatter of one measurement) removed: the landscape's own uncertainty."""
+    m, s = gp.predict(X, return_std=True)
+    noise = gp.kernel_.k2.noise_level * float(np.ravel(gp._y_train_std)[0]) ** 2  # normalize_y units -> log units
+    return m, np.sqrt(np.maximum(s ** 2 - noise, 0.0))
+
+
+def predict_sd(gps, X):
+    """sd of W/W_lin and of the U ratio from the GPs of log(W/W_lin + 0.1) and log U
+    (first order: sd_W = (W/W_lin + 0.1) sd_log, sd_U = U sd_log); also the sd of
+    log(W/W_lin + 0.1) itself (the quantity the grey mask of the mean maps uses)."""
+    gw, gu = gps
+    mw, sw = _latent_sd(gw, X)
+    mu, su = _latent_sd(gu, X)
+    _, sw_total = gw.predict(X, return_std=True)
+    return np.exp(mw) * sw, np.exp(mu) * su, sw_total, np.exp(mw) - W_SHIFT, np.exp(mu)
 
 
 def save(fig, name):
@@ -317,6 +340,30 @@ def draw_map_u(ax, fits, best, tau, P):
     return im
 
 
+SD_CMAP = "Purples"  # sd maps: one hue, light = certain, dark = uncertain
+SD_NORMS = {"Wsd": LogNorm(0.003, 1.0), "Usd": LogNorm(0.001, 0.3)}
+SD_LEVELS = {"Wsd": [0.01, 0.03, 0.1, 0.3], "Usd": [0.003, 0.01, 0.03, 0.1]}
+
+
+def draw_map_sd(ax, fits, best, tau, P, q):
+    """GP sd of W/W_lin (q = "Wsd") or of the U ratio ("Usd") over the same plane,
+    with the mean maps' feasibility boundary and the edge of their grey mask."""
+    n = 121
+    G1, G2 = np.meshgrid(np.linspace(*A1, n), np.linspace(*A2, n))
+    x0 = plane(best, tau, P)
+    sw, su, sw_total, W, U = (v.reshape(G1.shape) for v in predict_sd(fits[tau], x0 + G1.reshape(-1, 1) * P[0]
+                                                                     + G2.reshape(-1, 1) * P[1]))
+    sd, norm = (sw if q == "Wsd" else su), SD_NORMS[q]
+    im = ax.pcolormesh(G1, G2, np.clip(sd, norm.vmin, norm.vmax), cmap=SD_CMAP, norm=norm, shading="auto",
+                       rasterized=True)
+    cs = ax.contour(G1, G2, sd, levels=SD_LEVELS[q], colors=INK2, linewidths=0.35)
+    ax.clabel(cs, fmt=lambda v: f"{v:g}", fontsize=4.5, inline_spacing=1)
+    ax.contour(G1, G2, U, levels=[U_LIMIT], colors=ORANGE, linewidths=0.9)
+    ax.contour(G1, G2, sw_total, levels=[SD_UNRELIABLE], colors=INK, linewidths=0.6, linestyles=[(0, (2.5, 1.5))])
+    decorate(ax, best, tau, P)
+    return im
+
+
 def draw_raw_u(ax, rows, best, tau, P):
     """No GP: every measured protocol, projected, coloured by its measured U charge / linear."""
     x0 = plane(best, tau, P)
@@ -359,6 +406,23 @@ def symbol_key(ax, raw=False, q="W"):
         Line2D([], [], ls="none", marker="s", ms=4, color=ORANGE, mec="white", mew=0.5,
                label="Linear rise (projected; if inside)"),
     ]
+    if q in SD_NORMS:
+        what = "W/W$_{lin}$" if q == "Wsd" else "U ratio"
+        handles = common + [
+            Patch(facecolor=matplotlib.colormaps[SD_CMAP](0.15), edgecolor="none",
+                  label=f"Light: GP sure of {what}\n(near measured shapes)"),
+            Patch(facecolor=matplotlib.colormaps[SD_CMAP](0.85), edgecolor="none",
+                  label=f"Dark: GP unsure of {what}\n(far from measured shapes)"),
+            Line2D([], [], color=INK2, lw=0.4, label="sd contours (labelled)"),
+            Line2D([], [], color=ORANGE, lw=0.9, label="GP limit: U charge = 1.02 × linear\n(as in the mean maps)"),
+            Line2D([], [], color=INK, lw=0.6, ls=(0, (2.5, 1.5)),
+                   label="Edge of the grey 'unreliable'\nmask of the mean maps"),
+            Line2D([], [], ls="none", marker="none",
+                   label="sd of the landscape itself: the\nscatter of single measurements\n(fitted noise) is removed"),
+        ]
+        ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.65,
+                  handlelength=1.6, borderaxespad=0)
+        return
     if q == "U":
         blue, red = matplotlib.colormaps[U_CMAP](0.15), matplotlib.colormaps[U_CMAP](0.85)
         handles = common + [
@@ -423,6 +487,8 @@ def label_maps(axes, xlabel, ylabel):
 
 
 def draw(ax, fits, rows, best, tau, P, raw, q="W"):
+    if q in SD_NORMS:
+        return draw_map_sd(ax, fits, best, tau, P, q)
     if q == "U":
         return draw_raw_u(ax, rows, best, tau, P) if raw else draw_map_u(ax, fits, best, tau, P)
     return draw_raw(ax, rows, best, tau, P) if raw else draw_map(ax, fits, best, tau, P)
@@ -431,10 +497,17 @@ def draw(ax, fits, rows, best, tau, P, raw, q="W"):
 NAMES = {("W", False, "shared"): "fig3_landscape_shared_axes", ("W", False, "local"): "fig3b_landscape_local_axes",
          ("W", True, "shared"): "fig5_raw_points_shared_axes", ("W", True, "local"): "fig5b_raw_points_local_axes",
          ("U", False, "shared"): "fig6_U_landscape_shared_axes", ("U", False, "local"): "fig6b_U_landscape_local_axes",
-         ("U", True, "shared"): "fig7_U_raw_points_shared_axes", ("U", True, "local"): "fig7b_U_raw_points_local_axes"}
+         ("U", True, "shared"): "fig7_U_raw_points_shared_axes", ("U", True, "local"): "fig7b_U_raw_points_local_axes",
+         ("Wsd", False, "shared"): "fig8_W_sd_shared_axes", ("Wsd", False, "local"): "fig8b_W_sd_local_axes",
+         ("Usd", False, "shared"): "fig9_U_sd_shared_axes", ("Usd", False, "local"): "fig9b_U_sd_local_axes"}
 
 
 def colorbar(fig, im, cax, raw, q):
+    if q in SD_NORMS:
+        cb = fig.colorbar(im, cax=cax, extend="both")
+        cb.set_label("GP sd of " + (r"$W/W_{\mathrm{lin}}$" if q == "Wsd"
+                                    else r"U charge $Q_{\mathrm{U}}/Q_{\mathrm{U,lin}}$"))
+        return
     cb = fig.colorbar(im, cax=cax, extend="both" if q == "U" else "max")
     what = r"U charge $Q_{\mathrm{U}}/Q_{\mathrm{U,lin}}$" if q == "U" else r"$W/W_{\mathrm{lin}}$"
     cb.set_label(("Measured " if raw else "GP ") + what)
@@ -661,6 +734,11 @@ def _make(sweep_folder, refit=False):
                 _step(NAMES[(q, raw, "shared")], figure3, fits, rows, best, shared, raw, q)
             if local is not None:
                 _step(NAMES[(q, raw, "local")], figure3_local, fits, rows, best, local, raw, q)
+    for q in SD_NORMS:  # the uncertainty of the W and U maps
+        if shared is not None:
+            _step(NAMES[(q, False, "shared")], figure3, fits, rows, best, shared, False, q)
+        if local is not None:
+            _step(NAMES[(q, False, "local")], figure3_local, fits, rows, best, local, False, q)
     _step("fig4_lines", figure4, fits, best)
     _step("gp_validation", validate, fits, rows)
 
