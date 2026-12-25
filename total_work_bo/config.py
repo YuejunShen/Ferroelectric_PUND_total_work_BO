@@ -69,7 +69,8 @@ class PUNDWaveformConfig:
     """One period (scheme, see schemes.py):
     "cycle": pre-baseline -> reset (-amplitude) -> gap1 -> P -> post-baseline
     "pu":    pre-baseline -> reset (-amplitude) -> gap1 -> P -> gap2 -> U -> post-baseline
-    P = BO-shaped rise (rise_time_s), then straight down to 0 (no flat top).
+    P = BO-shaped rise (rise_time_s), then p_flat_top_s at its end value (default
+    0: no flat top), then down to 0.
     U = linear rise 0 -> amplitude (u_rise_s: u_rise_time_s, or rise_time_s with
     u_rise_follows_p) -> flat top (pulse_width_s) -> fall."""
     scheme: str = "pu"
@@ -78,6 +79,9 @@ class PUNDWaveformConfig:
     pulse_width_s: float = 2e-6  # U flat top
     reset_pulse_width_s: float = 4e-6  # reset flat top
     rise_time_s: float = 1e-6  # tau: P's shaped rise
+    # P held at its rise's end value before falling (0 = no flat top, as in the BO
+    # runs; run_relaxation_test.py sets 2 us to match the old trigger-sync PUND).
+    p_flat_top_s: float = 0.0
     u_rise_time_s: float = 1e-6  # U's linear rise (and the U_charge window)
     u_rise_follows_p: bool = False  # True: U rises over rise_time_s (tau) instead; u_rise_time_s unused
     # Reset edges and P/U falls. U_charge depends on it: compare runs with the same value.
@@ -104,6 +108,8 @@ class PUNDWaveformConfig:
             raise ValueError(f"Unknown rise_basis {self.rise_basis!r}")
         if self.work_to_gap2_end and self.scheme != "pu":
             raise ValueError("work_to_gap2_end needs scheme 'pu' (only it has gap2)")
+        if self.p_flat_top_s < 0.0:
+            raise ValueError("p_flat_top_s must not be negative")
         if self.other_ramp_time_s <= 0.0 or self.reset_pulse_width_s <= 0.0 or self.u_rise_time_s <= 0.0:
             raise ValueError("other_ramp_time_s, reset_pulse_width_s and u_rise_time_s must be positive")
         highest = max(self.amplitude_v, self.maximum_voltage_v)

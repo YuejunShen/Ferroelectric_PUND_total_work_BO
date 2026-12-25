@@ -53,10 +53,15 @@ def _trigger_time(time_s: np.ndarray, trigger_v: np.ndarray, level: float) -> fl
     return float(time_s[i - 1] + fraction * (time_s[i] - time_s[i - 1]))
 
 
-def apply_rise_and_measure(control_voltages_v: np.ndarray, cfg: ExperimentConfig) -> Measurement:
-    """One period of cfg.waveform.scheme with P's rise from the BO controls."""
+def apply_rise_and_measure(control_voltages_v: np.ndarray, cfg: ExperimentConfig, *,
+                           output_off_before_transfer: bool = False) -> Measurement:
+    """One period of cfg.waveform.scheme with P's rise from the BO controls.
+    output_off_before_transfer: switch the AWG off as soon as the scope has
+    acquired, not after the (seconds-long) data transfer -- less time under
+    voltage. Off by default so the BO runs keep their pulse history."""
     arb, timing = build_pund_waveform(control_voltages_v, cfg.waveform)
-    return _measure(arb, timing, np.asarray(control_voltages_v, dtype=float).copy(), cfg)
+    return _measure(arb, timing, np.asarray(control_voltages_v, dtype=float).copy(), cfg,
+                    output_off_before_transfer=output_off_before_transfer)
 
 
 def apply_reset_reference_and_measure(cfg: ExperimentConfig) -> Measurement:
@@ -66,7 +71,8 @@ def apply_reset_reference_and_measure(cfg: ExperimentConfig) -> Measurement:
     return _measure(arb, timing, np.full(2, cfg.waveform.amplitude_v), cfg)
 
 
-def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: ExperimentConfig) -> Measurement:
+def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: ExperimentConfig,
+             output_off_before_transfer: bool = False) -> Measurement:
     periods = cfg.scope_capture_periods
     if periods < 1:
         raise ValueError("scope_capture_periods must be at least 1")
@@ -84,6 +90,8 @@ def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: Ex
             generator.output(True)
             time.sleep(cfg.output_on_wait_s)
             scope.query("*OPC?")
+            if output_off_before_transfer:  # the scope holds the acquired record
+                generator.output(False)
             time_i, raw_i = read_scope_channel(scope, channels.current_channel)
             time_v, raw_v = read_scope_channel(scope, channels.voltage_channel)
             time_trigger, trigger_v = read_scope_channel(scope, channels.trigger_channel)

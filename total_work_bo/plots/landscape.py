@@ -2,7 +2,7 @@
 BO data say about the Work / U-charge landscape over rise shapes (no new
 measurements).
 
-    python -m total_work_bo.plots.landscape <sweep folder> [--refit]
+    python -m total_work_bo.plots.landscape <sweep folder> [--refit] [--coordinates coefficients]
 
 Writes every output into <sweep folder>/landscape/. Also run automatically
 after each run of a sweep (post_sweep.py). The two GPs of a rise time are
@@ -15,6 +15,12 @@ Shape coordinates: a rise is described by its voltage at n evenly spaced
 times (n = rise_points), x_k = V(s = k/(n-1)), k = 0..n-1 (s = t/tau). These
 n values fix the rise uniquely (Bernstein: the degree n-1 polynomial; points:
 the points themselves), and their axes are in volts.
+--coordinates coefficients: the n Bernstein coefficients c_k the BO searched
+instead (x_k = c_k, same linear rise A k/(n-1)); written to
+<sweep folder>/landscape_coefficients/, with wider maps and the edge of the
+BO's search box (every c_k within its voltage bounds) drawn on them. The two
+are linked by a fixed linear map, but distances (so the PCA axes and the GPs'
+one length scale per axis) differ.
 
 Targets (each run normalised to its own linear-rise reference, removing drift):
   W/W_lin        Work over P's rise / the linear rise's -> fitted as log(W/W_lin + 0.1)
@@ -47,6 +53,7 @@ Figures (paper style) and tables written next to this script:
   gp_validation.csv (leave one run out: train on 2 runs, predict the 3rd)
 """
 import glob
+import json
 import pickle
 import re
 import warnings
@@ -73,6 +80,8 @@ BASIS, AMP, REFIT = "bernstein", 1.2, False
 NODES = np.linspace(0, 1, 8)
 XCOLS = [f"x{k}" for k in range(8)]
 VCOLS = [f"V{k}" for k in range(8)]
+COORDS = "nodes"  # shape coordinates: "nodes" (voltages at NODES) or "coefficients" (Bernstein c_k)
+BOX = None  # coefficients: the (low, high) bounds of every c_k in the BO
 W_SHIFT = 0.1
 U_LIMIT = 1.02
 SD_UNRELIABLE = 0.35  # GP sd of log(W/W_lin + 0.1) above which the map is greyed
@@ -81,12 +90,44 @@ PC_STYLE = (dict(color=INK, lw=1.1, ls="-", marker="o", ms=2.6),  # PC1, PC2, PC
             dict(color="#2c7fb8", lw=1.1, ls=(0, (4, 1.5)), marker="s", ms=2.6),
             dict(color="#a6a6a6", lw=1.1, ls=(0, (1, 1.2)), marker="^", ms=2.8))
 INFEASIBLE = "#d62728"  # raw-point figures: infeasible protocols (red crosses)
+BOX_COLOR = "#d6249f"  # coefficients: edge of the BO's search box
 U_CMAP = "RdBu_r"  # U-charge maps: blue below the limit, white at it, red above
 U_NORM = TwoSlopeNorm(vmin=0.96, vcenter=1.02, vmax=1.14)
 W_NORM = Normalize(0, 1.2)
 
 def nodes(controls, basis):
+    if COORDS == "coefficients":
+        return np.asarray(controls, float)
     return rise_voltage(np.asarray(controls, float), NODES, basis)
+
+
+def coord_x():
+    """x positions of the n shape coordinates in the component plots: s = t/tau, or the index k."""
+    return np.arange(len(NODES)) if COORDS == "coefficients" else NODES
+
+
+def coord_axis(ax):
+    x = coord_x()
+    ax.set_xlim(-0.03 * x[-1], 1.03 * x[-1])
+    ax.set_xlabel(coord_label())
+    if COORDS == "coefficients":
+        ax.set_xticks(x[::1 if len(x) <= 8 else 2])
+
+
+def coord_label():
+    return r"Bernstein coefficient $k$" if COORDS == "coefficients" else r"Node $s = t/\tau$"
+
+
+def coord_names():
+    return [f"c{k}" if COORDS == "coefficients" else f"s={s:.3f}" for k, s in enumerate(NODES)]
+
+
+def draw_box(ax, X, shape, G1, G2):
+    """Coefficients: the edge of the BO's search box on the plane (shapes beyond it were never allowed)."""
+    if BOX is None:
+        return
+    outside = np.maximum(X - BOX[1], BOX[0] - X).max(axis=1).reshape(shape)  # > 0 outside (V)
+    ax.contour(G1, G2, outside, levels=[1e-6], colors=BOX_COLOR, linewidths=0.9, linestyles=[(0, (1, 1))])
 
 
 def _rep(tag):
@@ -191,11 +232,14 @@ def figure1(fits):
     for ax, target in zip(axes, ("Work", "U charge")):
         M = R[R.target == target].pivot(index="tau_us", columns="k", values="rel")
         im = ax.imshow(M.to_numpy(), aspect="auto", cmap="viridis", norm=Normalize(0, 0.5), origin="lower")
-        ax.set_xticks(range(len(NODES)), [f"{s:.2f}".rstrip("0").rstrip(".") for s in NODES], rotation=90)
+        if COORDS == "coefficients":
+            ax.set_xticks(range(len(NODES)))
+        else:
+            ax.set_xticks(range(len(NODES)), [f"{s:.2f}".rstrip("0").rstrip(".") for s in NODES], rotation=90)
         ax.set_yticks(range(len(M)), [f"{t:g}" for t in M.index])
         ax.set_title(r"Work $W$" if target == "Work" else r"U charge $\int I_{\mathrm{U}}\,\mathrm{d}t\,/A$",
                      fontsize=7)
-        ax.set_xlabel(r"Node $s = t/\tau$")
+        ax.set_xlabel(coord_label())
         ax.tick_params(top=False, right=False)
     axes[0].set_ylabel(r"Rise time $\tau$ (µs)")
     fig.subplots_adjust(left=0.12, right=0.82, bottom=0.27, top=0.9, wspace=0.08)
@@ -217,7 +261,7 @@ def pca(best):
     scores = (X - mean) @ comps.T
     for i in range(3):
         ok[f"PC{i + 1}"] = scores[:, i]
-    pd.DataFrame(comps[:4], columns=[f"s={s:.3f}" for s in NODES], index=[f"PC{i + 1}" for i in range(4)]
+    pd.DataFrame(comps[:4], columns=coord_names(), index=[f"PC{i + 1}" for i in range(4)]
                  ).assign(explained=var[:4]).to_csv(HERE / "pca_components.csv")
     ok.to_csv(HERE / "pca_scores.csv", index=False)
     print("PCA explained variance:", np.round(var[:5], 3))
@@ -226,6 +270,8 @@ def pca(best):
 
 def shape_curve(x, s):
     """The rise (sweep's basis) through the node voltages x, at times s."""
+    if COORDS == "coefficients":
+        return rise_voltage(x, s, BASIS)
     n = len(NODES)
     B = np.array([rise_voltage(np.eye(n)[k], NODES, BASIS) for k in range(n)]).T  # nodes = B @ c
     return rise_voltage(np.linalg.solve(B, x), s, BASIS)
@@ -247,9 +293,10 @@ def figure2(mean, comps, var, ok):
     a.text(0.45, -0.02, "mean", color=INK, fontsize=6)
     a.set(xlabel=r"$s = t/\tau$", ylabel=r"$V_{\mathrm{P}}(s)$ (V)", xlim=(0, 1))
     for i in range(min(3, len(comps))):
-        b.plot(NODES, comps[i], **PC_STYLE[i], label=f"PC{i + 1} ({100 * var[i]:.0f}%)")
+        b.plot(coord_x(), comps[i], **PC_STYLE[i], label=f"PC{i + 1} ({100 * var[i]:.0f}%)")
     b.axhline(0, color=INK2, lw=0.4)
-    b.set(xlabel=r"Node $s = t/\tau$", ylabel="Component (unit vector)", xlim=(-0.03, 1.03))
+    b.set(ylabel="Component (unit vector)")
+    coord_axis(b)
     b.legend(frameon=False, loc="best")
     k = np.arange(1, min(6, len(var)) + 1)
     c.bar(k, 100 * var[:len(k)], color=INK2, width=0.6)
@@ -283,7 +330,7 @@ def local_axes(rows):
         comps = np.array([c if c.sum() >= 0 else -c for c in Vt[:2]])
         out[tau] = (comps, var[:2])
         recs += [dict(tau_us=tau, component=f"PC{i + 1}", explained=var[i],
-                      **{f"s={s:.3f}": v for s, v in zip(NODES, comps[i])}) for i in range(2)]
+                      **dict(zip(coord_names(), comps[i]))) for i in range(2)]
     pd.DataFrame(recs).to_csv(HERE / "local_pca_components.csv", index=False)
     return out
 
@@ -301,6 +348,7 @@ def draw_map(ax, fits, best, tau, P):
     ax.contourf(G1, G2, U, levels=[U_LIMIT, 1e9], colors="none", hatches=["//////"])
     ax.contour(G1, G2, U, levels=[U_LIMIT], colors=INK, linewidths=0.9)
     ax.contourf(G1, G2, sw, levels=[SD_UNRELIABLE, 1e9], colors="#d9d9d9", alpha=0.92)
+    draw_box(ax, X, G1.shape, G1, G2)
     decorate(ax, best, tau, P)
     return im
 
@@ -336,6 +384,7 @@ def draw_map_u(ax, fits, best, tau, P):
     ax.contour(G1, G2, U, levels=[1.0, 1.05, 1.1], colors=INK2, linewidths=0.35)
     ax.contour(G1, G2, U, levels=[U_LIMIT], colors=INK, linewidths=0.9)
     ax.contourf(G1, G2, sw, levels=[SD_UNRELIABLE, 1e9], colors="#d9d9d9", alpha=0.92)
+    draw_box(ax, x0 + G1.reshape(-1, 1) * P[0] + G2.reshape(-1, 1) * P[1], G1.shape, G1, G2)
     decorate(ax, best, tau, P)
     return im
 
@@ -360,6 +409,7 @@ def draw_map_sd(ax, fits, best, tau, P, q):
     ax.clabel(cs, fmt=lambda v: f"{v:g}", fontsize=4.5, inline_spacing=1)
     ax.contour(G1, G2, U, levels=[U_LIMIT], colors=ORANGE, linewidths=0.9)
     ax.contour(G1, G2, sw_total, levels=[SD_UNRELIABLE], colors=INK, linewidths=0.6, linestyles=[(0, (2.5, 1.5))])
+    draw_box(ax, x0 + G1.reshape(-1, 1) * P[0] + G2.reshape(-1, 1) * P[1], G1.shape, G1, G2)
     decorate(ax, best, tau, P)
     return im
 
@@ -391,12 +441,18 @@ def decorate(ax, best, tau, P):
     ax.text(0.04, 0.95, rf"$\tau$ = {tau:g} µs", transform=ax.transAxes, va="top", fontsize=6.5,
             bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.8))
     ax.set_xlim(*A1); ax.set_ylim(*A2)
+    if COORDS == "coefficients":
+        ax.set_xticks([-2, 0, 2])
+        ax.set_xticks([-3, -1, 1, 3], minor=True)
+        return
     ax.set_xticks([-1.5, -0.5, 0.5, 1.5], minor=True)
     ax.set_xticks([-1, 0, 1])
 
 
 def symbol_key(ax, raw=False, q="W"):
     ax.axis("off")
+    box = [] if BOX is None or raw else [
+        Line2D([], [], color=BOX_COLOR, lw=0.9, ls=(0, (1, 1)), label="Edge of the BO's search box\n(all $c_k$ within bounds)")]
     green = "#5ec962"
     common = [
         Line2D([], [], ls="none", marker="*", ms=8, color="white", mec=INK, mew=0.5,
@@ -420,7 +476,7 @@ def symbol_key(ax, raw=False, q="W"):
             Line2D([], [], ls="none", marker="none",
                    label="sd of the landscape itself: the\nscatter of single measurements\n(fitted noise) is removed"),
         ]
-        ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.65,
+        ax.legend(handles=handles + box, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.65,
                   handlelength=1.6, borderaxespad=0)
         return
     if q == "U":
@@ -442,7 +498,7 @@ def symbol_key(ax, raw=False, q="W"):
                 Patch(facecolor="#d9d9d9", edgecolor="none",
                       label="GP unreliable: no data nearby\n(same mask as the Work maps)"),
             ]
-        ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.7,
+        ax.legend(handles=handles + box, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.7,
                   handlelength=1.6, borderaxespad=0)
         return
     handles = [
@@ -462,7 +518,7 @@ def symbol_key(ax, raw=False, q="W"):
             Line2D([], [], ls="none", marker="none",
                    label="No GP: measurements only, lowest\nW on top; position = projection"),
         ]
-        ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.6,
+        ax.legend(handles=handles + box, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.6,
                   handlelength=1.6, borderaxespad=0)
         return
     handles += [
@@ -473,7 +529,7 @@ def symbol_key(ax, raw=False, q="W"):
         Patch(facecolor="#d9d9d9", edgecolor="none",
               label="GP unreliable: no data nearby\n(sd of log(W/W$_{lin}$+0.1) > 0.35)"),
     ]
-    ax.legend(handles=handles, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.75,
+    ax.legend(handles=handles + box, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.75,
               handlelength=1.6, borderaxespad=0)
 
 
@@ -532,9 +588,10 @@ def figure3(fits, rows, best, comps, raw=False, q="W"):
     info = gs[:, 6].subgridspec(2, 1, height_ratios=[0.7, 1.3], hspace=0.45)
     k1 = fig.add_subplot(info[0])
     for i in range(2):
-        k1.plot(NODES, comps[i], **PC_STYLE[i], label=rf"PC{i + 1} ($a_{i + 1}$)")
+        k1.plot(coord_x(), comps[i], **PC_STYLE[i], label=rf"PC{i + 1} ($a_{i + 1}$)")
     k1.axhline(0, color=INK2, lw=0.4)
-    k1.set(xlabel=r"Node $s = t/\tau$", ylabel=r"$\Delta V_{\mathrm{P}}$ per 1 V of $a$", xlim=(-0.03, 1.03))
+    k1.set(ylabel=(r"$\Delta c_k$" if COORDS == "coefficients" else r"$\Delta V_{\mathrm{P}}$") + " per 1 V of $a$")
+    coord_axis(k1)
     k1.legend(frameon=False, fontsize=5.5, loc="best", handlelength=1.8)
     k1.set_title("Same axes for every τ: shape = best\n" + r"$+\ a_1\,$PC1$\ +\ a_2\,$PC2", fontsize=6)
     symbol_key(fig.add_subplot(info[1]), raw, q)
@@ -558,18 +615,19 @@ def figure3_local(fits, rows, best, local, raw=False, q="W"):
         im = draw(axes[idx], fits, rows, best, tau, P, raw, q)
         st = strips[idx]
         for i in range(2):
-            st.plot(NODES, P[i], **{**PC_STYLE[i], "lw": 0.9, "ms": 2.2})
+            st.plot(coord_x(), P[i], **{**PC_STYLE[i], "lw": 0.9, "ms": 2.2})
         st.axhline(0, color=INK2, lw=0.4)
-        st.set(xlim=(-0.03, 1.03), ylim=(-0.95, 0.95), yticks=[-0.5, 0, 0.5])
+        coord_axis(st)
+        st.set(xlabel="", ylim=(-0.95, 0.95), yticks=[-0.5, 0, 0.5])
         st.tick_params(labelsize=5.5, pad=1)
         st.text(0.98, 0.06, f"PC1 {100 * var[0]:.0f}%, PC2 {100 * var[1]:.0f}%", transform=st.transAxes,
                 ha="right", va="bottom", fontsize=5.5)
         if idx % 4:
             st.tick_params(labelleft=False)
         else:
-            st.set_ylabel(r"$\Delta V_{\mathrm{P}}$", fontsize=6)
+            st.set_ylabel(r"$\Delta c_k$" if COORDS == "coefficients" else r"$\Delta V_{\mathrm{P}}$", fontsize=6)
         if idx + 4 >= len(taus):
-            st.set_xlabel(r"Node $s = t/\tau$")
+            st.set_xlabel(coord_label())
         else:
             st.tick_params(labelbottom=False)
     for idx, ax in enumerate(axes):  # maps: x labels go on the strips below
@@ -587,7 +645,8 @@ def figure3_local(fits, rows, best, local, raw=False, q="W"):
                   "shape = best + $a_1$·PC1 + $a_2$·PC2, where\n"
                   f"PC1, PC2 = principal directions of the\n{LOCAL_TOP} lowest-Work feasible protocols\n"
                   "measured at that τ (strip below each map:\n"
-                  "ΔV$_P$ at each node per 1 V of $a$;\n"
+                  + ("Δ$c_k$ of each coefficient per 1 V of $a$;\n" if COORDS == "coefficients"
+                     else "ΔV$_P$ at each node per 1 V of $a$;\n") +
                   "% = share of their spread).",
             transform=k1.transAxes, va="top", fontsize=5.8, linespacing=1.35)
     k1.legend(handles=[Line2D([], [], **PC_STYLE[i], label=rf"PC{i + 1} ($a_{i + 1}$)") for i in range(2)],
@@ -689,15 +748,22 @@ def _step(name, fn, *args):
         return None
 
 
-def make(sweep_folder, refit=False):
+def make(sweep_folder, refit=False, coordinates="nodes"):
     """Draws in this module's paper style only (matplotlib's global style is left as it was)."""
     with plt.rc_context(STYLE):
-        return _make(sweep_folder, refit)
+        return _make(sweep_folder, refit, coordinates)
 
 
-def _make(sweep_folder, refit=False):
+def _search_box():
+    """The (low, high) bounds of the BO's coefficients, from the runs' configs."""
+    waves = [json.loads(Path(f).read_text(encoding="utf-8"))["waveform"]
+             for f in glob.glob(str(SCAN / "BO_*" / "run_config_*.json"))]
+    return min(w["minimum_voltage_v"] for w in waves), max(w["maximum_voltage_v"] for w in waves)
+
+
+def _make(sweep_folder, refit=False, coordinates="nodes"):
     """Every figure and table of the module docstring for one rise-time sweep."""
-    global SCAN, HERE, BASIS, AMP, REFIT, NODES, XCOLS, VCOLS
+    global SCAN, HERE, BASIS, AMP, REFIT, NODES, XCOLS, VCOLS, COORDS, BOX, A1, A2
     SCAN = Path(sweep_folder)
     S = pd.read_csv(SCAN / "sweep_all_runs.csv")
     fixed = ["scheme", "rise_basis", "rise_points", "amplitude_v"]
@@ -705,7 +771,14 @@ def _make(sweep_folder, refit=False):
         print("landscape: skipped -- needs a 'pu' sweep over rise time only "
               "(one rise basis, number of rise points and amplitude)")
         return
-    HERE = SCAN / "landscape"
+    COORDS, BOX, A1, A2 = coordinates, None, (-2.0, 2.0), (-1.5, 1.5)
+    if COORDS == "coefficients":
+        if S.rise_basis.iloc[0] != "bernstein":
+            print("landscape: --coordinates coefficients needs a Bernstein sweep")
+            return
+        BOX = _search_box()
+        A1, A2 = (-4.0, 4.0), (-3.0, 3.0)  # c_k move further than the voltages they shape
+    HERE = SCAN / ("landscape_coefficients" if COORDS == "coefficients" else "landscape")
     HERE.mkdir(exist_ok=True)
     BASIS, AMP, REFIT = S.rise_basis.iloc[0], float(S.amplitude_v.iloc[0]), refit
     n = int(S.rise_points.iloc[0])
@@ -749,5 +822,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Protocol landscape of one rise-time sweep.")
     parser.add_argument("sweep_folder", type=Path)
     parser.add_argument("--refit", action="store_true", help="fit every GP again (ignore gp_fits.pkl)")
+    parser.add_argument("--coordinates", choices=("nodes", "coefficients"), default="nodes",
+                        help="describe a rise by its voltages at n times, or by its Bernstein coefficients")
     args = parser.parse_args()
-    make(args.sweep_folder, args.refit)
+    make(args.sweep_folder, args.refit, args.coordinates)

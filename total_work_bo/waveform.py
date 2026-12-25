@@ -2,7 +2,7 @@
 
     "cycle": pre-baseline -> reset (-amplitude) -> gap1 -> P -> post-baseline
     "pu":    pre-baseline -> reset (-amplitude) -> gap1 -> P -> gap2 -> U -> post-baseline
-    P = BO-shaped rise, then straight down to 0 from wherever it ended (no flat top)
+    P = BO-shaped rise, then (p_flat_top_s, default 0) held at its end value, then down to 0
     U = linear rise 0 -> amplitude (cfg.u_rise_s: u_rise_time_s, or rise_time_s with
         u_rise_follows_p) -> flat top -> fall, the same for every protocol
 
@@ -96,10 +96,10 @@ def pund_timing(cfg: PUNDWaveformConfig, reset_reference: bool = False) -> PundT
     if reset_reference:
         u_start, end = None, p_start + reset_duration
     elif cfg.scheme == "cycle":
-        u_start, end = None, p_start + cfg.rise_time_s + cfg.other_ramp_time_s
+        u_start, end = None, p_start + cfg.rise_time_s + cfg.p_flat_top_s + cfg.other_ramp_time_s
     else:
         u_rise = cfg.u_rise_s
-        u_start = p_start + cfg.rise_time_s + cfg.other_ramp_time_s + cfg.gap2_s
+        u_start = p_start + cfg.rise_time_s + cfg.p_flat_top_s + cfg.other_ramp_time_s + cfg.gap2_s
         end = u_start + u_rise + cfg.pulse_width_s + cfg.other_ramp_time_s
     return PundTiming(rise_time_s=cfg.rise_time_s, p_rise_start_s=p_start, u_rise_start_s=u_start,
                       u_rise_time_s=u_rise,
@@ -112,7 +112,7 @@ def _check_timing(cfg: PUNDWaveformConfig) -> None:
     # (pund_timing) use the nominal times, so a fractional sample would
     # misalign the analysis windows against the pulses -- refuse it.
     durations = {"rise_time_s": cfg.rise_time_s, "u_rise_time_s": cfg.u_rise_s,
-                 "pulse_width_s": cfg.pulse_width_s,
+                 "pulse_width_s": cfg.pulse_width_s, "p_flat_top_s": cfg.p_flat_top_s,
                  "reset_pulse_width_s": cfg.reset_pulse_width_s, "other_ramp_time_s": cfg.other_ramp_time_s,
                  "pre_baseline_s": cfg.pre_baseline_s, "post_baseline_s": cfg.post_baseline_s,
                  "gap1_s": cfg.gap1_s, "gap2_s": cfg.gap2_s}
@@ -154,7 +154,7 @@ def build_pund_waveform(control_voltages_v: np.ndarray, cfg: PUNDWaveformConfig)
     _check_timing(cfg)
     rate, ramp, amplitude = cfg.sample_rate_hz, cfg.other_ramp_time_s, cfg.amplitude_v
     p_rise = _rise_samples(controls, cfg, cfg.rise_basis)
-    pulses = [p_rise, _ramp(p_rise[-1], 0.0, ramp, rate)]
+    pulses = [p_rise, _constant(p_rise[-1], cfg.p_flat_top_s, rate), _ramp(p_rise[-1], 0.0, ramp, rate)]
     if cfg.scheme == "pu":
         pulses += [_constant(0.0, cfg.gap2_s, rate), _rise_samples(linear_controls(cfg, 2), cfg, "points", cfg.u_rise_s),
                    _constant(amplitude, cfg.pulse_width_s, rate), _ramp(amplitude, 0.0, ramp, rate)]

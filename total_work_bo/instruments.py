@@ -117,6 +117,9 @@ def configured_scope(cfg: ExperimentConfig, capture_duration_s: float):
     scope.write_termination = scope.read_termination = "\n"
     points = int(round(capture_duration_s / cfg.instruments.scope_time_step_s)) + 1
     try:
+        # Device clear first: a session cut off mid-transfer (a killed process)
+        # leaves the scope's interface hung, and every write then times out.
+        scope.clear()
         scope.write("*RST;*CLS")
         for channel in (cfg.instruments.current_channel, cfg.instruments.voltage_channel,
                         cfg.instruments.trigger_channel):

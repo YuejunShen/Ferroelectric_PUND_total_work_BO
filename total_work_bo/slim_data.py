@@ -14,8 +14,18 @@ config.data_path moves the lab paths saved in the data under it):
             lowest confirmed Work: paper_figures fig 2, si_traces,
             measurement_scheme); best: the same for every run; confirm:
             every confirmation-phase measurement
+  relaxation and hysteresis tests (run_relaxation_test.py, run_hysteresis_test.py):
+            relaxation: every rise_ file (P and U rise windows, ~0.1 MB each);
+            trace_ files with --traces best-setting/best: round 1 at gaps
+            <= RELAXATION_TRACE_MAX_GAP_S (a 1 ms-gap trace is ~230 MB),
+            confirm: all of round 1. hysteresis: the loop_ files always (they
+            are summary files); trace_ files with best-setting/best: the one
+            behind each summary loop, confirm: every capture
+  explorations (run_exploration.py): every rise_ file, and every trace_ file
+            unless --traces none
   left out  warm-up traces and rises, the other rise_/trace_ files, videos
-            (--videos) and cached fits *.pkl (--caches; refitted when missing)
+            (--videos), cached fits *.pkl (--caches; refitted when missing),
+            and folders named in EXCLUDED_DIRS (coarse hardware checks)
 Every run also gets trace_times.csv, each measurement's trace-file time, which
 si_bo_budget, si_bo_steps and si_design_choices use for elapsed time when the
 traces themselves are not there (trace_times below).
@@ -42,7 +52,14 @@ from .config import DATA_ROOT
 
 TRACE_TIMES = "trace_times.csv"
 CONFIRMATION_PHASES = ("confirmation", "confirmation reference")
+EXPLORATION_PHASE = "exploration"  # run_exploration.py: every measurement of such a run is kept
 SKIP_DIRS = {"control_code", "__pycache__", ".git"}
+# Not data for figures: short hardware checks of the test scripts; the pre-merge
+# configs and figures of the 19.04 us runs now in 20261221/..._logspace7_gap1_20ns_..._2145.
+EXCLUDED_DIRS = {"coarse_check", "merged_19us_originals"}
+# Relaxation traces kept (round 1) up to this gap; longer gaps are mostly the
+# empty gap itself and ~0.1-0.23 GB per trace.
+RELAXATION_TRACE_MAX_GAP_S = 100e-6
 
 
 def trace_times(run: Path, trace_files) -> np.ndarray:
@@ -74,6 +91,8 @@ def _run_selection(run: Path, history: Path, traces_mode: str, best_runs: set) -
     h = pd.read_csv(history)
     if "phase" not in h:
         return set(), set()
+    if (h["phase"] == EXPLORATION_PHASE).any():
+        return set(h["rise_file"].dropna()), set() if traces_mode == "none" else set(h["trace_file"].dropna())
     confirm = h[h["phase"].isin(CONFIRMATION_PHASES)]
     rises = set(confirm["rise_file"].dropna())
     rows = confirm.iloc[:0]
@@ -88,6 +107,30 @@ def _run_selection(run: Path, history: Path, traces_mode: str, best_runs: set) -
     if "reset_ref_trace_file" in rows:
         traces |= {f for f in rows["reset_ref_trace_file"].dropna() if f}
     return rises, traces
+
+
+def _test_selection(folder: Path, names: set, traces_mode: str) -> set | None:
+    """rise_/trace_ files to copy from a relaxation or hysteresis test run
+    folder (None: not such a folder)."""
+    relaxation = sorted(n for n in names if n.startswith("relaxation_log_") and n.endswith(".csv"))
+    if relaxation:
+        log = pd.read_csv(folder / relaxation[-1])
+        selected = set(log["rise_file"].dropna())
+        if traces_mode != "none":
+            first = log[log["round"] == log["round"].min()]
+            if traces_mode != "confirm":
+                first = first[first["gap_s"] <= RELAXATION_TRACE_MAX_GAP_S * (1 + 1e-9)]
+            selected |= set(first["trace_file"].dropna())
+        return selected
+    summary = sorted(n for n in names if n.startswith("hysteresis_summary_") and n.endswith(".csv"))
+    if summary:
+        if traces_mode == "none":
+            return set()
+        if traces_mode == "confirm":
+            logs = sorted(n for n in names if n.startswith("hysteresis_log_") and n.endswith(".csv"))
+            return set(pd.read_csv(folder / logs[-1])["trace_file"].dropna()) if logs else set()
+        return set(pd.read_csv(folder / summary[-1])["trace_file"].dropna())
+    return None
 
 
 @lru_cache(maxsize=None)
@@ -118,6 +161,13 @@ def _write_trace_times(run: Path, history: Path, out_run: Path) -> None:
         writer.writerows(rows)
 
 
+def _long_path(path: Path) -> Path:
+    """Windows: the same folder without the 260-character path limit (the
+    copy's folder plus a long sweep and run name passes it)."""
+    text = str(path)
+    return Path("\\\\?\\" + text) if os.name == "nt" and text[1:3] == ":\\" else path
+
+
 def _same(src: os.DirEntry, dest: Path) -> bool:
     try:
         d = dest.stat()
@@ -138,7 +188,7 @@ def _walk(top: Path, out: Path):
             for e in entries:
                 if e.is_dir(follow_symlinks=False):
                     path = Path(e.path)
-                    if e.name not in SKIP_DIRS and path.resolve() != out:
+                    if e.name not in SKIP_DIRS | EXCLUDED_DIRS and path.resolve() != out:
                         stack.append(path)
                 elif e.is_file(follow_symlinks=False):
                     files.append(e)
@@ -176,7 +226,11 @@ def export(out: Path, sweeps: list[str], traces_mode: str = "none", videos: bool
             best_runs = _best_runs(folder.parent)
             rises, traces = _run_selection(folder, Path(history.path), traces_mode, best_runs)
             selected = (rises | traces) & names
-        dest_folder = out / folder.relative_to(root)
+        else:
+            test_files = _test_selection(folder, names, traces_mode)
+            if test_files is not None:
+                selected = test_files & names
+        dest_folder = _long_path(out / folder.relative_to(root))
         for e in files:
             kind = _kind(e.name)
             keep = e.name in selected if kind in ("rises", "traces") else wanted.get(kind, False)
