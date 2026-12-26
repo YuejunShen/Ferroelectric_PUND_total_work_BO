@@ -174,8 +174,8 @@ class BOConfig:
             raise ValueError("confirm_top must be >= 0 and confirm_repeats >= 1")
         if self.confirm_reference_pool < 0:
             raise ValueError("confirm_reference_pool must be >= 0")
-        if not 0 <= self.charge_relative_tolerance < 1:
-            raise ValueError("charge_relative_tolerance must be in [0, 1)")
+        if self.charge_relative_tolerance < 0:  # "cycle" also needs < 1, see ExperimentConfig
+            raise ValueError("charge_relative_tolerance must be >= 0")
         if self.constraint_transform not in ("linear", "log_deficit"):
             raise ValueError(f"constraint_transform must be 'linear' or 'log_deficit', got {self.constraint_transform!r}")
         if self.constraint_log_offset <= 0:
@@ -228,6 +228,11 @@ class ExperimentConfig:
     # True: panel stays clickable (worker thread), but can crash Tk in long sweeps.
     responsive_control_panel: bool = False
     sweep_tag: str = ""  # set by run_parameter_sweep.py
+
+    def __post_init__(self):
+        # "pu" allows more: U_charge <= several x linear asks for partial switching (run_switching_cost.py).
+        if self.waveform.scheme == "cycle" and self.bo.charge_relative_tolerance >= 1:
+            raise ValueError("charge_relative_tolerance must be below 1 for the 'cycle' scheme")
 
     @property
     def output_directory(self) -> Path:

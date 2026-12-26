@@ -21,7 +21,8 @@ config.data_path moves the lab paths saved in the data under it):
             confirm: all of round 1. hysteresis: the loop_ files always (they
             are summary files); trace_ files with best-setting/best: the one
             behind each summary loop, confirm: every capture
-  explorations (run_exploration.py): every rise_ file, and every trace_ file
+  explorations, whole landscapes and U0 references (run_exploration.py,
+            run_landscape.py, measure_u0.py): every rise_ file, and every trace_ file
             unless --traces none
   left out  warm-up traces and rises, the other rise_/trace_ files, videos
             (--videos), cached fits *.pkl (--caches; refitted when missing),
@@ -53,7 +54,8 @@ from .picks import hand_picks
 
 TRACE_TIMES = "trace_times.csv"
 CONFIRMATION_PHASES = ("confirmation", "confirmation reference")
-EXPLORATION_PHASE = "exploration"  # run_exploration.py: every measurement of such a run is kept
+# run_exploration.py, run_landscape.py and measure_u0.py: every measurement of such a run is kept
+KEEP_ALL_PHASES = ("exploration", "P at 0 V", "P at reset voltage")
 SKIP_DIRS = {"control_code", "__pycache__", ".git"}
 # Not data for figures: short hardware checks of the test scripts; the pre-merge
 # configs and figures of the 19.04 us runs now in 20261221/..._logspace7_gap1_20ns_..._2145.
@@ -92,7 +94,7 @@ def _run_selection(run: Path, history: Path, traces_mode: str, best_runs: set) -
     h = pd.read_csv(history)
     if "phase" not in h:
         return set(), set()
-    if (h["phase"] == EXPLORATION_PHASE).any():
+    if h["phase"].isin(KEEP_ALL_PHASES).any():
         return set(h["rise_file"].dropna()), set() if traces_mode == "none" else set(h["trace_file"].dropna())
     confirm = h[h["phase"].isin(CONFIRMATION_PHASES)]
     rises = set(confirm["rise_file"].dropna())
