@@ -29,6 +29,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import FormatStrFormatter, LogLocator, NullFormatter
 
 from ..config import data_path
+from ..picks import hand_picks
 from ..schemes import SCHEMES
 
 SETTINGS = ["rise_basis", "rise_points", "rise_time_s", "amplitude_v"]
@@ -56,13 +57,15 @@ def _mean_sem(values: pd.Series) -> tuple[float, float]:
     return float(values.mean()), float(sem)
 
 
-def _run_result(run_dir: Path, timestamp: str, cfg: dict, history: pd.DataFrame) -> dict | None:
-    """The run's best protocol: confirmed, or its single best feasible BO row."""
+def _run_result(run_dir: Path, timestamp: str, cfg: dict, history: pd.DataFrame, pick: int | None = None) -> dict | None:
+    """The run's best protocol: confirmed, or its single best feasible BO row.
+    pick: the confirmed candidate to use instead of the top-ranked one (picks.py)."""
     names = [f"V{i}" for i in range(int(cfg["bo"]["rise_points"]))]
     scheme = SCHEMES[cfg["waveform"].get("scheme", "pu")]
     summary_path = run_dir / f"confirm_summary_{timestamp}.csv"
     if summary_path.exists():
-        best = pd.read_csv(summary_path).sort_values("rank").iloc[0]
+        ranked = pd.read_csv(summary_path).sort_values("rank")
+        best = (ranked if pick is None else ranked[ranked["candidate"] == pick]).iloc[0]
         repeats = history[(history["phase"] == "confirmation") & (history["candidate"] == best["candidate"])]
         linear = history[history["phase"] == "confirmation reference"]
         work, work_sem = _mean_sem(repeats["Work"])
@@ -98,7 +101,7 @@ def _run_result(run_dir: Path, timestamp: str, cfg: dict, history: pd.DataFrame)
 
 def load_runs(sweep_folder: Path) -> pd.DataFrame:
     """One row per finished run: its settings and best protocol."""
-    records = []
+    records, picks = [], hand_picks(sweep_folder)
     for run_dir in sorted(p for p in sweep_folder.iterdir() if p.is_dir()):
         config_files = list(run_dir.glob("run_config_*.json"))
         if not config_files:
@@ -114,7 +117,7 @@ def load_runs(sweep_folder: Path) -> pd.DataFrame:
         if bo_rows < cfg["bo"]["bo_steps"]:
             print(f"  skipping {run_dir.name}: unfinished ({bo_rows}/{cfg['bo']['bo_steps']} BO steps)")
             continue
-        result = _run_result(run_dir, timestamp, cfg, history)
+        result = _run_result(run_dir, timestamp, cfg, history, picks.get(run_dir.name))
         if result is None:
             print(f"  skipping {run_dir.name}: no confirmation summary or no feasible row")
             continue
@@ -127,14 +130,14 @@ def load_runs(sweep_folder: Path) -> pd.DataFrame:
                         "rise_time_s": float(waveform["rise_time_s"]), "amplitude_v": float(waveform["amplitude_v"]),
                         "electrode_area_m2": float(cfg["device"]["electrode_area_m2"]),
                         "sweep_tag": cfg.get("sweep_tag", ""), "run_folder": run_dir.name,
-                        "run_config": config_files[0].name, **result})
+                        "run_config": config_files[0].name, **result, "hand_picked": run_dir.name in picks})
     if not records:
         raise ValueError(f"No finished runs in {sweep_folder}")
     return pd.DataFrame(records)
 
 
 def best_per_setting(runs: pd.DataFrame, settings: list[str]) -> pd.DataFrame:
-    ordered = runs.sort_values(["meets_target", "work_reduction_pct"], ascending=[False, False])
+    ordered = runs.sort_values(["meets_target", "hand_picked", "work_reduction_pct"], ascending=[False, False, False])
     return ordered.groupby(settings, sort=True).head(1).sort_values(settings).reset_index(drop=True)
 
 

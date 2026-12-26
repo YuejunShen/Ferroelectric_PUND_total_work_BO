@@ -14,7 +14,8 @@ resistor drop, as in W), averaged over its 5 measurements.
 
 "Best" (optimal) at a tau = lowest W among the candidates meeting the U limit
 (mean <= 1.02 x linear), over all repeats. "Near-optimal" = meets the limit
-and W within NEAR_PCT of the best.
+and W within NEAR_PCT of the best. At a tau where none meets it, a candidate chosen
+by hand (selected_protocols.csv, see picks.py) is the "best"; its panel title says so.
 
 Writes into the sweep folder:
   candidates.png/.pdf
@@ -41,6 +42,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.ticker import MaxNLocator
 
+from ..picks import hand_picks, used_runs
 from ..waveform import rise_voltage
 from .style import INK, INK2, STYLE, WIDTH_IN, letter, save, tau_colors
 
@@ -68,6 +70,7 @@ def load_candidates(folder: Path) -> tuple[pd.DataFrame, dict]:
     """One row per confirmed candidate of every finished run, and the shapes:
     {"measured": {row: V_P(S)}, "commanded": {row: V(S)}, "linear": {tau_us: V_P(S)}}."""
     rows, measured, commanded, linear = [], [], [], {}
+    picks = hand_picks(folder)
     for run_dir in sorted(p for p in folder.iterdir() if p.is_dir()):
         configs = list(run_dir.glob("run_config_*.json"))
         if not configs:
@@ -96,6 +99,7 @@ def load_candidates(folder: Path) -> tuple[pd.DataFrame, dict]:
                 "amplitude_v": float(waveform["amplitude_v"]),
                 "candidate": int(c["candidate"]), "rank": int(c["rank"]), "n": len(m),
                 "meets_target": bool(c["meets_target"]),
+                "hand_picked": picks.get(run_dir.name) == int(c["candidate"]),
                 "W_pJ": m["Work"].mean() * 1e12, "W_sd_pJ": m["Work"].std() * 1e12,
                 "Q_U_mC_m2": m["U_charge"].mean() * 1e3, "Q_U_sd_mC_m2": m["U_charge"].std() * 1e3,
                 "U_limit_mC_m2": m["U_limit"].mean() * 1e3,
@@ -117,7 +121,7 @@ def _rms(a, b) -> float:
 
 def _compare(d: pd.DataFrame, shapes: dict) -> None:
     """Adds to d: W relative to the best at its tau, near-optimal, and the shape differences to the best."""
-    best = d[d.meets_target].groupby("tau_us").W_pJ.idxmin()
+    best = d[used_runs(d, "tau_us")].groupby("tau_us").W_pJ.idxmin()
     d["is_best"] = d.index.isin(best.values)
     best_w = d.tau_us.map(d.loc[best.values].set_index("tau_us").W_pJ)
     d["W_over_best"] = d.W_pJ / best_w
@@ -145,7 +149,10 @@ def _shape_panel(ax, g, shapes, tau, color):
         ax.plot(S, measured[i], color=color, lw=0.9, zorder=3)
     for i in g[g.is_best].index:
         ax.plot(S, measured[i], color=INK, lw=1.3, zorder=4)
-    if near.empty:
+    over = g[g.is_best & ~g.meets_target]
+    if len(over):
+        text = f"picked: U {over.U_over_linear.iloc[0]:.3f} × linear"
+    elif near.empty:
         text = f"none other within {NEAR_PCT:g} %"
     else:
         lo, hi = near.shape_rms_v.min(), near.shape_rms_v.max()

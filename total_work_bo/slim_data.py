@@ -49,6 +49,7 @@ import numpy as np
 import pandas as pd
 
 from .config import DATA_ROOT
+from .picks import hand_picks
 
 TRACE_TIMES = "trace_times.csv"
 CONFIRMATION_PHASES = ("confirmation", "confirmation reference")
@@ -101,7 +102,7 @@ def _run_selection(run: Path, history: Path, traces_mode: str, best_runs: set) -
     elif traces_mode == "best" or (traces_mode == "best-setting" and run.name in best_runs):
         summaries = sorted(run.glob("confirm_summary_*.csv"))
         if summaries:
-            top = pd.read_csv(summaries[-1]).sort_values("rank").iloc[0]["candidate"]
+            top = hand_picks(run.parent).get(run.name, pd.read_csv(summaries[-1]).sort_values("rank").iloc[0]["candidate"])
             rows = confirm[(confirm["phase"] == "confirmation reference") | (confirm["candidate"] == top)]
     traces = set(rows["trace_file"].dropna())
     if "reset_ref_trace_file" in rows:

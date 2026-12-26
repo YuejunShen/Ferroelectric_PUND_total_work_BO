@@ -17,6 +17,8 @@ confirmed Work = mean of 5 confirmation measurements of the run's top candidate
 that meets the U-charge limit. A run where no confirmed candidate meets the
 limit has no valid result and is left out of every panel (listed when the
 script runs; still in paper_fig1_data.csv with meets_target = False).
+Exception: a candidate chosen by hand (selected_protocols.csv, see picks.py) stands in at a
+tau where no run meets the limit; it is drawn hollow and marked * with its U charge.
 Hollow markers: each run; filled: mean over runs, error bars: their sd.
 
 Figure 2: at each tau, the run with the lowest confirmed Work; its 5
@@ -38,6 +40,7 @@ from matplotlib.ticker import FixedLocator, MaxNLocator
 
 from ..analysis import window_cumulative
 from ..config import PUNDWaveformConfig
+from ..picks import used_runs
 from ..waveform import pund_timing
 from .style import BLUE, INK2, ORANGE, STYLE, WIDTH_IN, letter, log_ticks, save, tau_colors
 
@@ -59,6 +62,7 @@ def load_runs(folder):
     d["reduction_pct"] = 100 * (1 - d.work_j / d.linear_work_j)
     d["Q_U_C_m2"] = d.charge  # C/m^2
     d["Q_U_linear_C_m2"] = d.linear_charge
+    d["used"] = used_runs(d, "tau_us")
     return d.sort_values(["tau_us", "rep"])
 
 
@@ -74,13 +78,14 @@ def measured_rise(folder, r):
 
 
 def figure1(d, folder):
-    for _, r in d[~d.meets_target].iterrows():
+    for _, r in d[~d.used].iterrows():
         print(f"Left out: tau = {r.tau_us:.3g} us rep {r.rep} -- no confirmed candidate meets the charge limit "
               f"(best {r.charge_NORM:.3f} x target)")
     cols = ["tau_us", "rep", "meets_target", "charge_NORM", "W_pJ", "W_linear_pJ", "reduction_pct",
-            "Q_U_C_m2", "Q_U_linear_C_m2", "run_folder"]
+            "Q_U_C_m2", "Q_U_linear_C_m2", "used", "run_folder"]
     d[cols].to_csv(folder / "paper_fig1_data.csv", index=False)  # every run, incl. those left out
-    d = d[d.meets_target]  # only runs with a valid result from here on
+    d = d[d.used]  # only runs with a valid result from here on
+    picked = d[~d.meets_target]  # chosen by hand, slightly over the limit
     M = d.groupby("tau_us").agg(W=("W_pJ", "mean"), Wsd=("W_pJ", "std"), red=("reduction_pct", "mean"),
                                 redsd=("reduction_pct", "std"), U=("Q_U_C_m2", "mean"),
                                 Usd=("Q_U_C_m2", "std"), Wl=("W_linear_pJ", "mean"),
@@ -106,7 +111,8 @@ def figure1(d, folder):
     for tau in taus:
         r = d[d.tau_us == tau].sort_values("W_pJ").iloc[0]
         s_meas, v = measured_rise(folder, r)
-        a.plot(s_meas, v, color=color[tau], lw=1.0, label=f"{tau:.3g}")
+        a.plot(s_meas, v, color=color[tau], lw=1.0,
+               label=f"{tau:.3g}" + ("*" if tau in set(picked.tau_us) else ""))
         lows.append(v.min())
         highs.append(v.max())
         shapes.append(pd.DataFrame({"tau_us": tau, "rep": r.rep, "t_over_tau": s_meas, "V_device_v": v}))
@@ -118,6 +124,7 @@ def figure1(d, folder):
     letter(a, "a", -0.13)
 
     # (b) Work
+    over = dict(ls="none", marker="o", ms=3.8, mfc="white", mew=0.9, zorder=5)
     b.plot(d.tau_us, d.W_linear_pJ, marker="s", mec=ORANGE, **POINT)
     b.errorbar(M.index, M.Wl, yerr=M.Wlsd, color=ORANGE, marker="s", ms=3.4, label="Linear rise", **MEAN)
     b.plot(d.tau_us, d.W_pJ, marker="o", mec=BLUE, **POINT)
@@ -132,6 +139,10 @@ def figure1(d, folder):
     c.errorbar(M.index, M.red, yerr=M.redsd, color=BLUE, marker="o", ms=3.6, **MEAN)
     c.set(ylim=(0, 100), ylabel=r"$1 - W_{\mathrm{BO}}/W_{\mathrm{lin}}$ (%)")
     c.yaxis.set_major_locator(FixedLocator([25, 50, 75]))
+    if len(picked):
+        text = ", ".join(f"{r.tau_us:.3g} µs: {r.charge_NORM:.3f}" for r in picked.itertuples())
+        c.plot([], [], color=BLUE, label=f"* U charge just over the limit\n({text} $\\times$ target)", **over)
+        c.legend(frameon=False, loc="lower right", handlelength=1.2, borderaxespad=0.4)
 
     # (d) U charge vs its target (the linear rise measured in the same run)
     e.plot(d.tau_us, d.Q_U_linear_C_m2, marker="s", mec=ORANGE, **POINT)
@@ -145,6 +156,9 @@ def figure1(d, folder):
     e.yaxis.set_major_locator(MaxNLocator(4, steps=[1, 2, 5], prune="both"))
     e.yaxis.set_major_formatter(matplotlib.ticker.FormatStrFormatter("%.3f"))
     e.legend(frameon=False, loc="upper right", ncol=2, handlelength=1.6, borderaxespad=0.3)
+
+    for ax, column in ((b, "W_pJ"), (c, "reduction_pct"), (e, "Q_U_C_m2")):
+        ax.plot(picked.tau_us, picked[column], color=BLUE, **over)
 
     xlo, xhi = d.tau_us.min() * 0.7, d.tau_us.max() * 1.5
     b.set_xscale("log")
@@ -161,7 +175,7 @@ def averaged_traces(folder, d):
     """Per tau and kind ("bo"/"linear"): V, I, W(t), Q(t) on PLOT_POINTS of t/tau."""
     grid = np.linspace(0, 1, PLOT_POINTS)
     out = []
-    for tau, g in d[d.meets_target].groupby("tau_us"):
+    for tau, g in d[d.used].groupby("tau_us"):
         r = g.sort_values("W_pJ").iloc[0]
         run = folder / r.run_folder
         cfg = json.loads((run / r.run_config).read_text())
@@ -183,7 +197,7 @@ def averaged_traces(folder, d):
             s = rel / timing.rise_time_s
             edges = np.searchsorted(s, np.linspace(0, 1, PLOT_POINTS + 1))
             binned = [np.array([row[a:max(b, a + 1)].mean() for a, b in zip(edges[:-1], edges[1:])]) for row in m[:2]]
-            out.append(dict(tau_us=tau, kind=kind, n_traces=len(acc), s=grid, V=binned[0], I=binned[1],
+            out.append(dict(tau_us=tau, kind=kind, over=None if r.meets_target else r.charge_NORM, n_traces=len(acc), s=grid, V=binned[0], I=binned[1],
                             W=np.interp(grid, s, m[2]), Q=np.interp(grid, s, m[3])))
             print(f"  tau {tau:8.3g} us {kind:6s} n={len(acc)}  W(tau) = {m[2][-1] * 1e12:7.2f} pJ "
                   f"(logged {rows.Work.mean() * 1e12:7.2f})")
@@ -246,7 +260,9 @@ def figure2(T, folder):
             letter(ax, "abcdefgh"[col * 4 + row], -0.12 if (col == 0 or row == 2) else -0.02)
         axes[0, col].set_xlim(0, 1)
         axes[3, col].set_xlabel(r"Normalized time $t/\tau$")
-    handles = [Line2D([], [], color=color[t], lw=1.2, label=f"{t:.3g}") for t in taus]
+    over = {r["tau_us"]: r["over"] for r in T if r["over"]}
+    handles = [Line2D([], [], color=color[t], lw=1.2,
+                      label=f"{t:.3g}" + (rf" (U {over[t]:.3f}$\times$)" if t in over else "")) for t in taus]
     fig.legend(handles=handles, title=r"Rise time $\tau$ (µs)", title_fontsize=6, frameon=False, loc="upper center",
                ncol=len(taus), handlelength=1.6, columnspacing=1.2, bbox_to_anchor=(0.53, 1.0))
     save(fig, "paper_fig2_traces", folder)
@@ -266,7 +282,7 @@ def _make(folder):
     if (runs.scheme != "pu").any() or (runs[fixed].nunique() > 1).any():
         print("paper figures: skipped -- need a 'pu' sweep over rise time only")
         return
-    if not runs.meets_target.any():
+    if not runs.used.any():
         print("paper figures: skipped -- no run has met the charge limit yet")
         return
     figure1(runs, folder)

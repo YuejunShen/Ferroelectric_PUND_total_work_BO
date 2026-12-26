@@ -47,6 +47,12 @@ Figures (paper style) and tables written next to this script:
                     GP sd of W/W_lin and of the U ratio on the same planes (the landscape's own
                     uncertainty: fitted noise removed; first order from the log GPs), with the
                     feasibility boundary and the edge of the mean maps' grey mask
+  fig10_W_common_origin, fig11_U_common_origin   GP W/W_lin and U charge / linear on ONE plane for
+                    every tau, not centred on any tau's best shape: a point is the same shape
+                    V(t/tau) in every panel, so the panels compare directly. Origin: the linear rise.
+                    Axis 1: from it to the mean of the taus' best shapes; axis 2: the main remaining
+                    difference between those best shapes. common_plane.csv: each best shape's position
+                    and distance from the plane, and the plane's lowest feasible W per tau
   fig4_lines        GP along the straight line linear rise -> best shape, with the measured ends
   sensitivity.csv, pca_components.csv, pca_scores.csv, local_pca_components.csv, gp_summary.csv,
   between_run_optima.csv,
@@ -138,7 +144,7 @@ def _rep(tag):
 def best_of(best, tau):
     """This tau's runs' best shapes, lowest W first; feasible ones only if there are any."""
     b = best[best.tau_us == tau]
-    return (b[b.meets] if b.meets.any() else b).sort_values("W")
+    return (b[b.meets] if b.meets.any() else b[b.picked] if b.picked.any() else b).sort_values("W")
 
 
 def load():
@@ -152,6 +158,7 @@ def load():
         d["phase"], d["W"], d["U"] = h.phase.values, h.Work_NORM.values, h.U_charge_NORM.values
         rows.append(d)
         best.append(dict(tau_us=round(r.rise_time_s * 1e6, 2), rep=_rep(r.sweep_tag), meets=bool(r.meets_target),
+                         picked=bool(r.get("hand_picked", False)),
                          W=r.work_j / r.linear_work_j, U=r.charge_NORM,
                          **dict(zip(XCOLS, nodes(r[VCOLS].to_numpy(float), r.rise_basis)))))
     return pd.concat(rows, ignore_index=True), pd.DataFrame(best)
@@ -656,6 +663,130 @@ def figure3_local(fits, rows, best, local, raw=False, q="W"):
     save(fig, NAMES[(q, raw, "local")])
 
 
+def controls_of(X):
+    """The BO controls (Bernstein coefficients or points) of shapes given in the shape coordinates."""
+    if COORDS == "coefficients" or BASIS == "points":
+        return X
+    n = len(NODES)
+    B = np.array([rise_voltage(np.eye(n)[k], NODES, BASIS) for k in range(n)]).T  # nodes = B @ c
+    return np.linalg.solve(B, X.T).T
+
+
+def common_plane(best, taus):
+    """(origin, two orthonormal directions, each tau's lowest-W best shape): the linear
+    rise, the direction from it to the mean of those best shapes (every tau counts once),
+    and the main direction of what is left of their differences."""
+    stars = np.array([plane(best, tau, None) for tau in taus])
+    origin = AMP * NODES
+    first = stars.mean(axis=0) - origin
+    first /= np.linalg.norm(first)
+    rest = stars - origin
+    rest = rest - np.outer(rest @ first, first)  # its mean is 0: axis 1 passes through the mean
+    second = np.linalg.svd(rest, full_matrices=False)[2][0]
+    second = second - (second @ first) * first
+    second /= np.linalg.norm(second)
+    return origin, np.array([first, second if second[-1] >= 0 else -second]), stars
+
+
+def figure_common(fits, best, q="W"):
+    """GP W/W_lin (q = "W") or U ratio ("U") of every tau on the same plane with the same origin."""
+    taus = list(fits)
+    origin, P, stars = common_plane(best, taus)
+    at = (stars - origin) @ P.T
+    off = np.linalg.norm(stars - origin - at @ P, axis=1) / np.sqrt(len(NODES))  # rms per coordinate (V)
+    others = {tau: (best_of(best, tau).iloc[1:][XCOLS].to_numpy(float) - origin) @ P.T for tau in taus}
+    points = np.vstack([np.zeros((1, 2)), at])
+    span = np.ptp(points, axis=0)
+    pad = 0.3 * span.max()
+    lims = [(points[:, i].min() - pad, points[:, i].max() + pad) for i in range(2)]
+    G1, G2 = np.meshgrid(np.linspace(*lims[0], 141), np.linspace(*lims[1], 141))
+    X = origin + G1.reshape(-1, 1) * P[0] + G2.reshape(-1, 1) * P[1]
+    low, high = _search_box()
+    C = controls_of(X)
+    outside = np.maximum(C - high, low - C).max(axis=1).reshape(G1.shape)
+    nrow = max(2, -(-len(taus) // 4))
+    height = 0.75 + 1.5 * nrow
+    fig = plt.figure(figsize=(WIDTH_IN, height))
+    gs = fig.add_gridspec(nrow, 7, width_ratios=[1, 1, 1, 1, 0.06, 0.45, 1.45], wspace=0.08, hspace=0.12,
+                          left=0.06, right=0.995, bottom=0.41 / height, top=1 - 0.34 / height)
+    axes = [fig.add_subplot(gs[i // 4, i % 4]) for i in range(len(taus))]
+    color, recs = tau_colors(taus), []
+    for i, (ax, tau) in enumerate(zip(axes, taus)):
+        W, sw, U = (v.reshape(G1.shape) for v in predict(fits[tau], X))
+        if q == "W":
+            im = ax.pcolormesh(G1, G2, np.clip(W, 0, 1.2), cmap="viridis_r", norm=W_NORM, shading="auto",
+                               rasterized=True)
+            ax.contour(G1, G2, W, levels=[0.1, 0.2, 0.3, 0.5, 0.75, 1.0], colors="white", linewidths=0.35)
+            ax.contourf(G1, G2, U, levels=[U_LIMIT, 1e9], colors="none", hatches=["//////"])
+        else:
+            im = ax.pcolormesh(G1, G2, U, cmap=U_CMAP, norm=U_NORM, shading="auto", rasterized=True)
+            ax.contour(G1, G2, U, levels=[1.0, 1.05, 1.1], colors=INK2, linewidths=0.35)
+        ax.contour(G1, G2, U, levels=[U_LIMIT], colors=INK, linewidths=0.9)
+        ax.contourf(G1, G2, sw, levels=[SD_UNRELIABLE, 1e9], colors="#d9d9d9", alpha=0.92)
+        ax.contour(G1, G2, outside, levels=[1e-6], colors=BOX_COLOR, linewidths=0.9, linestyles=[(0, (1, 1))])
+        ax.axvline(0, color=ORANGE, lw=0.4, zorder=4)
+        ax.axhline(0, color=ORANGE, lw=0.4, zorder=4)
+        for xy in others[tau]:
+            ax.plot(*xy, marker="o", ms=4.5, mfc="none", mec=INK, mew=1.4, zorder=5)
+            ax.plot(*xy, marker="o", ms=4.5, mfc="none", mec="white", mew=0.7, zorder=6)
+        ax.plot(*at[i], marker="*", ms=8, color="white", mec=INK, mew=0.5, zorder=7)
+        ax.plot(0, 0, marker="s", ms=4, color=ORANGE, mec="white", mew=0.5, zorder=7)
+        ax.text(0.04, 0.95, rf"$\tau$ = {tau:g} µs", transform=ax.transAxes, va="top", fontsize=6.5,
+                bbox=dict(boxstyle="round,pad=0.2", fc="white", ec="none", alpha=0.8), zorder=8)
+        ax.set(xlim=lims[0], ylim=lims[1])
+        usable = (U <= U_LIMIT) & (outside <= 0) & (sw <= SD_UNRELIABLE)
+        j = np.where(usable, W, np.inf).argmin() if usable.any() else None
+        w_at, _, u_at = predict(fits[tau], origin + at[i:i + 1] @ P)
+        recs.append(dict(tau_us=tau, b1_best=at[i, 0], b2_best=at[i, 1], distance_from_plane_rms_v=off[i],
+                         W_measured_best=best_of(best, tau).iloc[0].W, W_plane_at_best=w_at[0], U_plane_at_best=u_at[0],
+                         W_plane_lowest_feasible=np.nan if j is None else W.flat[j],
+                         b1_lowest=np.nan if j is None else G1.flat[j], b2_lowest=np.nan if j is None else G2.flat[j]))
+    label_maps(axes, r"$b_1$ (V)", r"$b_2$ (V)")
+    colorbar(fig, im, fig.add_subplot(gs[:, 4]), False, q)
+    info = gs[:, 6].subgridspec(3, 1, height_ratios=[0.62, 0.78, 1.35], hspace=0.62)
+    k1 = fig.add_subplot(info[0])
+    k2 = fig.add_subplot(info[1].subgridspec(1, 2, width_ratios=[1, 0.42], wspace=0)[0])
+    for i in range(2):
+        k1.plot(coord_x(), P[i], **PC_STYLE[i], label=rf"$b_{i + 1}$")
+    k1.axhline(0, color=INK2, lw=0.4)
+    k1.set(ylabel=(r"$\Delta c_k$" if COORDS == "coefficients" else r"$\Delta V_{\mathrm{P}}$") + " per 1 V")
+    coord_axis(k1)
+    k1.legend(frameon=False, fontsize=5.5, loc="best", handlelength=1.8, ncol=2)
+    k1.set_title("One plane for every τ:\nshape = linear rise + $b_1$, $b_2$ × directions", fontsize=6)
+    k2.plot(at[:, 0], at[:, 1], color=INK2, lw=0.5, zorder=1)
+    for tau, xy in zip(taus, at):
+        k2.plot(*xy, marker="*", ms=6, color=color[tau], mec=INK, mew=0.3, zorder=2, ls="none", label=f"{tau:g}")
+    k2.plot(0, 0, marker="s", ms=3.5, color=ORANGE, mec="white", mew=0.4, zorder=3)
+    k2.set(xlim=lims[0], ylim=lims[1], xlabel=r"$b_1$ (V)", ylabel=r"$b_2$ (V)")
+    k2.legend(title="Best, τ (µs)", title_fontsize=5.5, fontsize=5, frameon=False, loc="center left",
+              bbox_to_anchor=(1.0, 0.5), handletextpad=0, labelspacing=0.15, borderaxespad=0.1)
+    key = fig.add_subplot(info[2])
+    key.axis("off")
+    handles = [
+        Line2D([], [], ls="none", marker="s", ms=4, color=ORANGE, mec="white", mew=0.5,
+               label="Linear rise: origin of every map"),
+        Line2D([], [], ls="none", marker="*", ms=8, color="white", mec=INK, mew=0.5,
+               label="Best shape at this τ (projected)"),
+        Line2D([], [], ls="none", marker="o", ms=4.5, mfc="none", mec=INK, mew=1.2,
+               label="Other runs' best within the U limit"),
+        Line2D([], [], color=INK, lw=0.9, label="GP limit: U charge = 1.02 × linear"),
+        Patch(facecolor="white", edgecolor="#3a3a3a", hatch="//////", lw=0.4, label="GP: above the U limit") if q == "W"
+        else Patch(facecolor=matplotlib.colormaps[U_CMAP](0.85), label="Red: above the U limit"),
+        Patch(facecolor="#d9d9d9", edgecolor="none", label="GP unreliable: no data nearby"),
+        Line2D([], [], color=BOX_COLOR, lw=0.9, ls=(0, (1, 1)), label="Edge of the BO's search range"),
+    ]
+    key.legend(handles=handles, loc="upper left", frameon=False, fontsize=5.5, labelspacing=0.55, handlelength=1.6,
+               borderaxespad=0)
+    save(fig, "fig10_W_common_origin" if q == "W" else "fig11_U_common_origin")
+    if q == "W":
+        table = pd.DataFrame(recs)
+        table.to_csv(HERE / "common_plane.csv", index=False)
+        pd.DataFrame(P, columns=coord_names(), index=["b1", "b2"]).to_csv(HERE / "common_plane_directions.csv")
+        shares = (at ** 2).sum() / ((stars - origin) ** 2).sum()
+        print(f"common plane: holds {100 * shares:.0f} % of the best shapes' squared distance from the linear rise")
+        print(table.round(3).to_string(index=False))
+
+
 def figure4(fits, best):
     """GP along linear (alpha = 0) -> best (alpha = 1), with the measured values at both ends."""
     taus = list(fits)
@@ -748,10 +879,18 @@ def _step(name, fn, *args):
         return None
 
 
-def make(sweep_folder, refit=False, coordinates="nodes"):
+def _common(fits, best):
+    if len(fits) < 3:
+        print("landscape: the common-origin maps need 3 rise times")
+        return
+    for q in ("W", "U"):
+        _step(f"{q} common origin", figure_common, fits, best, q)
+
+
+def make(sweep_folder, refit=False, coordinates="nodes", common_only=False):
     """Draws in this module's paper style only (matplotlib's global style is left as it was)."""
     with plt.rc_context(STYLE):
-        return _make(sweep_folder, refit, coordinates)
+        return _make(sweep_folder, refit, coordinates, common_only)
 
 
 def _search_box():
@@ -761,7 +900,7 @@ def _search_box():
     return min(w["minimum_voltage_v"] for w in waves), max(w["maximum_voltage_v"] for w in waves)
 
 
-def _make(sweep_folder, refit=False, coordinates="nodes"):
+def _make(sweep_folder, refit=False, coordinates="nodes", common_only=False):
     """Every figure and table of the module docstring for one rise-time sweep."""
     global SCAN, HERE, BASIS, AMP, REFIT, NODES, XCOLS, VCOLS, COORDS, BOX, A1, A2
     SCAN = Path(sweep_folder)
@@ -786,6 +925,9 @@ def _make(sweep_folder, refit=False, coordinates="nodes"):
     XCOLS, VCOLS = [f"x{k}" for k in range(n)], [f"V{k}" for k in range(n)]
     rows, best = load()
     fits = get_fits(rows)
+    if common_only:
+        _common(fits, best)
+        return
     pd.DataFrame([dict(tau_us=tau, n=int((rows.tau_us == tau).sum()),
                        work_noise_sd_log=np.sqrt(gw.kernel_.k2.noise_level),
                        u_noise_sd_log=np.sqrt(gu.kernel_.k2.noise_level),
@@ -812,6 +954,7 @@ def _make(sweep_folder, refit=False, coordinates="nodes"):
             _step(NAMES[(q, False, "shared")], figure3, fits, rows, best, shared, False, q)
         if local is not None:
             _step(NAMES[(q, False, "local")], figure3_local, fits, rows, best, local, False, q)
+    _common(fits, best)
     _step("fig4_lines", figure4, fits, best)
     _step("gp_validation", validate, fits, rows)
 
@@ -824,5 +967,6 @@ if __name__ == "__main__":
     parser.add_argument("--refit", action="store_true", help="fit every GP again (ignore gp_fits.pkl)")
     parser.add_argument("--coordinates", choices=("nodes", "coefficients"), default="nodes",
                         help="describe a rise by its voltages at n times, or by its Bernstein coefficients")
+    parser.add_argument("--common-only", action="store_true", help="only the common-origin maps (fig10, fig11)")
     args = parser.parse_args()
-    make(args.sweep_folder, args.refit, args.coordinates)
+    make(args.sweep_folder, args.refit, args.coordinates, args.common_only)
