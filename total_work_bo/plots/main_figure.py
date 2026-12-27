@@ -1,7 +1,7 @@
 """Main-text figure: protocol landscape, cost of switching and work surface.
 
     python -m total_work_bo.plots.main_figure <sweep folder> --cost <folder with the switching_cost_*.csv>
-        --test <run_landscape.py folder> [--taus 0.4 10] [--out <folder>]
+        --test <run_landscape.py folder> [--taus 0.4 10] [--out <folder>] [--package <folder>]
 
   a, b  GP W/W_lin (landscape.py, voltage coordinates) at the two rise times on one common plane, PC1 x PC2,
         only where every Bernstein coefficient is within the BO's bounds (beyond them the GP extrapolates)
@@ -17,6 +17,8 @@ far off the plane). Origin: their mean. Percentages: explained variance, eigenva
 (main_figure_pca.csv).
 SI figure map_waveforms: panel e larger, and steps along PC1 and PC2.
 Writes main_figure.png/.pdf, map_waveforms.png/.pdf and main_figure_test.csv into --out (default: the --cost folder).
+--package: also the plotted data, one CSV per panel, with a script that draws the figure from them alone
+(main_figure_package.py).
 """
 import argparse
 import json
@@ -30,7 +32,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import FuncNorm
 from matplotlib.lines import Line2D
 
-from . import landscape as ls, work_surface as ws
+from . import landscape as ls, main_figure_package, work_surface as ws
 from .style import INK, INK2, ORANGE, STYLE, WIDTH_IN, save
 
 TAU_COLORS = ("#8a5cc9", "#2f9e6e")  # short, long
@@ -248,7 +250,7 @@ def draw_test(ax, table, taus, q):
 
 
 def make(sweep: Path, cost: Path, test: Path, taus=(0.4, 10.0), out: Path | None = None,
-         all_best: bool = False):
+         all_best: bool = False, package: Path | None = None):
     suffix = "_fig3pca" if all_best else ""
     cost, out = Path(cost), Path(out or cost)
     out.mkdir(parents=True, exist_ok=True)
@@ -288,6 +290,10 @@ def make(sweep: Path, cost: Path, test: Path, taus=(0.4, 10.0), out: Path | None
     points = {t: ws.corners(b, summary.loc[t, "linear_work_pJ"])
               for t, b in bound[bound["direction"] == "up"].groupby("rise_time_us")}
     model = ws.fit(points)
+    if package:
+        main_figure_package.write(package, {"Sweep (landscape model, best shapes)": sweep, "Test shapes (f, g)": test,
+                                            "Cost of switching (h-j)": cost}, taus, fits, best, origin, P, explained, linear,
+                                  linear_at, stars, at, every, lims, box, table, shapes, bound, summary, points, model)
 
     with plt.rc_context(STYLE):
         fig = plt.figure(figsize=(WIDTH_IN, HEIGHT_IN))
@@ -358,5 +364,6 @@ if __name__ == "__main__":
     parser.add_argument("--all-best", action="store_true",
                         help="PCA of every run's best shape that met the U limit, without the linear rise (as in fig3 of "
                              "landscape.py), centred on their mean; files get _fig3pca")
+    parser.add_argument("--package", type=Path, help="folder for the plotted data and a script that needs nothing else")
     args = parser.parse_args()
-    make(args.sweep, args.cost, args.test, tuple(args.taus), args.out, args.all_best)
+    make(args.sweep, args.cost, args.test, tuple(args.taus), args.out, args.all_best, args.package)
