@@ -900,8 +900,8 @@ def _search_box():
     return min(w["minimum_voltage_v"] for w in waves), max(w["maximum_voltage_v"] for w in waves)
 
 
-def _make(sweep_folder, refit=False, coordinates="nodes", common_only=False):
-    """Every figure and table of the module docstring for one rise-time sweep."""
+def setup(sweep_folder, refit=False, coordinates="nodes"):
+    """Points the module at one sweep and returns (rows, best, fits); None if the sweep does not suit."""
     global SCAN, HERE, BASIS, AMP, REFIT, NODES, XCOLS, VCOLS, COORDS, BOX, A1, A2
     SCAN = Path(sweep_folder)
     S = pd.read_csv(SCAN / "sweep_all_runs.csv")
@@ -924,7 +924,15 @@ def _make(sweep_folder, refit=False, coordinates="nodes", common_only=False):
     NODES = np.linspace(0, 1, n)
     XCOLS, VCOLS = [f"x{k}" for k in range(n)], [f"V{k}" for k in range(n)]
     rows, best = load()
-    fits = get_fits(rows)
+    return rows, best, get_fits(rows)
+
+
+def _make(sweep_folder, refit=False, coordinates="nodes", common_only=False):
+    """Every figure and table of the module docstring for one rise-time sweep."""
+    data = setup(sweep_folder, refit, coordinates)
+    if data is None:
+        return
+    rows, best, fits = data
     if common_only:
         _common(fits, best)
         return

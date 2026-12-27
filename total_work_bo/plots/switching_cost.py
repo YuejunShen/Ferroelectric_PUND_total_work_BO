@@ -66,10 +66,15 @@ def load_shapes(folder: Path, taus) -> pd.DataFrame:
 
 
 def bound(d: pd.DataFrame, direction: str) -> pd.DataFrame:
-    """Shapes no other shape beats: less Work with at least as much switched "up" or "down"."""
-    d = d[(d["U_charge_NORM"] >= U_LIMIT) & ((d["switched"] > 0) if direction == "up" else (d["switched"] < 0))]
+    """Shapes no other shape beats: less Work with at least as much switched "up" or "down".
+
+    "up" ends with the first of them inside the sweep's U limit (the lowest Work that meets it).
+    """
+    d = d[(d["switched"] > 0) if direction == "up" else (d["switched"] < 0)]
     d = d.sort_values("switched", ascending=direction == "down")
     d = d[d["Work_NORM"] < d["Work_NORM"].cummin().shift(fill_value=np.inf)].sort_values("switched")
+    if direction == "up":
+        d = d.iloc[:int((d["U_charge_NORM"] > U_LIMIT).sum()) + 1]
     return d.assign(direction=direction)
 
 
@@ -139,8 +144,8 @@ def make(sweep: Path, u0_file: Path, more: list[Path] = (), out: Path | None = N
     bounds = {t: pd.concat([bound(shapes[shapes["rise_time_us"] == t], name) for name in ("down", "up")]) for t in taus}
     rows = []
     for tau in taus:
-        d = shapes[(shapes["rise_time_us"] == tau) & (shapes["U_charge_NORM"] >= U_LIMIT)]
-        rows.append({"rise_time_us": tau, "shapes": int((shapes["rise_time_us"] == tau).sum()),
+        d = shapes[shapes["rise_time_us"] == tau]
+        rows.append({"rise_time_us": tau, "shapes": len(d),
                      "partly_switched_5_95": int(d["switched"].between(0.05, 0.95).sum()),
                      "U_0V_over_linear": u0.loc[tau, "zero_over_linear"],
                      "reset_level_pct": 100 * u0.loc[tau, "reset_level"],
