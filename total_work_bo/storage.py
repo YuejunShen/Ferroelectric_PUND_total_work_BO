@@ -5,13 +5,14 @@ import csv
 import dataclasses
 import datetime as dt
 import json
+import shutil
 from pathlib import Path
 
 import pandas as pd
 
-from .config import DATA_ROOT, ExperimentConfig
+from .config import DATA_ROOT, ExperimentConfig, data_path
 from .measurement import Measurement
-from .schemes import SCHEMES
+from .schemes import scheme_of
 
 # One table across all total-work runs and days, outside any day's folder.
 RUN_LOG_PATH = DATA_ROOT / "run_log_total_work.csv"
@@ -62,6 +63,8 @@ def save_run_config(cfg: ExperimentConfig) -> None:
     payload["history_file"] = str(cfg.history_file)
     path = cfg.output_directory / f"run_config_{cfg.run_timestamp}.json"
     path.write_text(json.dumps(payload, indent=2, default=str))
+    if cfg.waveform.leakage_curve_file:  # the curve used, next to the data it was used on
+        shutil.copyfile(data_path(cfg.waveform.leakage_curve_file), cfg.output_directory / "leakage_curve.csv")
 
 
 def _write_traces(measurement: Measurement, folder: Path, stem: str, prefix: str = "") -> tuple[Path, Path]:
@@ -100,7 +103,7 @@ def save_measurement(measurement: Measurement, iteration: int, result: dict, cfg
     row = dict(result, reset_ref_trace_file="")
     if reset_reference is not None:
         row["reset_ref_trace_file"] = _write_traces(reset_reference, cfg.output_directory, stem, "resetref_")[0].name
-    columns = SCHEMES[cfg.waveform.scheme].history
+    columns = scheme_of(cfg.waveform).history
     new_file = not cfg.history_file.exists()
     with cfg.history_file.open("a", newline="") as handle:
         writer = csv.writer(handle)
@@ -146,7 +149,7 @@ def rewrite_history_references(cfg: ExperimentConfig, data: pd.DataFrame) -> Non
         rows = list(reader)
     for row in rows:
         current = data.loc[int(row["evaluation"])]
-        for name in SCHEMES[cfg.waveform.scheme].referenced:
+        for name in scheme_of(cfg.waveform).referenced:
             row[name] = current[name]
     temporary = cfg.history_file.with_suffix(".tmp")
     with temporary.open("w", newline="") as handle:

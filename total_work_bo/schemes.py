@@ -6,6 +6,11 @@ which quantity the constraint is on, and the history columns it records.
     Constraint: U_charge = integral(I_U dt) / area over U's rise
     <= linear-rise reference * (1 + charge_relative_tolerance)  (extra = P left unswitched).
 
+"pu" with waveform.leakage_curve_file (leakage.py): the same, but Work =
+    integral(V * (I_P - I_leak(V)) dt). Work_total = Work + Work_leak is what
+    "pu" alone calls Work. Second constraint, against the subtraction's error:
+    Work_leak <= linear-rise reference * BOConfig.leakage_work_limit.
+
 "cycle": reset -> P (arb rise, then down to 0), nothing else, repeated. Each
     period ends in the state it started in, so the work over one period,
     integral(V * I dt), is all dissipated. The reset's share is measured with
@@ -17,7 +22,7 @@ which quantity the constraint is on, and the history columns it records.
     being the reset charge in the symmetric period (a guaranteed full switch).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 
 @dataclass(frozen=True)
@@ -78,3 +83,16 @@ SCHEMES = {
         constraint_label="Reset charge (C/m^2)",
     ),
 }
+
+_pu = SCHEMES["pu"]
+_PU_LEAKAGE = replace(
+    _pu, measured=(*_pu.measured, "Work_total", "Work_leak"),
+    history=(*_pu.history[:-len(_COMMON_TAIL)], "Work_total", "Work_leak", "Work_leak_NORM", *_COMMON_TAIL),
+    referenced=(*_pu.referenced, "Work_leak_NORM"),
+    work_label="Work = Integral V*(I_P - I_leak) dt over P rise (J)",
+)
+
+
+def scheme_of(waveform_cfg) -> Scheme:
+    """The scheme of a PUNDWaveformConfig, with or without leakage subtraction."""
+    return _PU_LEAKAGE if waveform_cfg.leakage_curve_file else SCHEMES[waveform_cfg.scheme]

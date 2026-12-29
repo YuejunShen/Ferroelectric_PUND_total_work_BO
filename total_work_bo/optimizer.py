@@ -1,7 +1,8 @@
 """Xopt constrained Expected Improvement: minimize Work_NORM (the protocol's
 Work over the linear rise's) subject to the scheme's charge constraint
 (schemes.py): "pu" U_charge_NORM <= 1 + tolerance, "cycle"
-Reset_charge_NORM >= 1 - tolerance."""
+Reset_charge_NORM >= 1 - tolerance. With waveform.leakage_curve_file, Work
+leaves out the leakage and Work_leak_NORM <= leakage_work_limit is a second constraint."""
 
 from contextlib import nullcontext
 from dataclasses import dataclass, field
@@ -12,7 +13,7 @@ import pandas as pd
 from packaging.version import Version
 
 from .config import BOConfig, PUNDWaveformConfig
-from .schemes import SCHEMES
+from .schemes import scheme_of
 from .waveform import linear_controls
 
 try:
@@ -75,7 +76,8 @@ class BayesianRiseOptimizer:
             raise RuntimeError("Xopt is required: pip install xopt")
         if Version(xopt.__version__) < Version("3.2.1"):
             raise RuntimeError(f"Xopt {xopt.__version__} is unsupported; use .\\run_in_xopt_env.ps1")
-        self.scheme = SCHEMES[self.waveform_cfg.scheme]
+        self.scheme = scheme_of(self.waveform_cfg)
+        self._leakage = bool(self.waveform_cfg.leakage_curve_file)
         self._cycle = self.waveform_cfg.scheme == "cycle"
         self.limit_factor = self.scheme.limit_factor(self.bo_cfg.charge_relative_tolerance)
         self.input_names = [f"V{i}" for i in range(self.bo_cfg.rise_points)]
@@ -177,6 +179,8 @@ class BayesianRiseOptimizer:
         else:
             constraint = {self.scheme.norm: ["LESS_THAN" if self.scheme.upper else "GREATER_THAN",
                                              self.norm_threshold]}
+        if self._leakage:
+            constraint["Work_leak_LOG"] = ["LESS_THAN", float(self._log_leak(self.bo_cfg.leakage_work_limit))]
         vocs = VOCS(variables=variables, objectives={"Work_NORM": "MINIMIZE"},
                     constraints=constraint, observables=["Work", self.scheme.constraint])
         generator = ExpectedImprovementGenerator(vocs=vocs)
@@ -188,7 +192,16 @@ class BayesianRiseOptimizer:
         self._generator = generator
 
     def _has_feasible(self) -> bool:
-        return bool(self._meets(self.data[self.scheme.norm], self.norm_threshold).any())
+        return bool((self._meets(self.data[self.scheme.norm], self.norm_threshold) & self._leaks_little(self.data)).any())
+
+    def _leaks_little(self, data: pd.DataFrame):
+        """Leakage work within leakage_work_limit (always, without leakage subtraction)."""
+        return data["Work_leak_NORM"] <= self.bo_cfg.leakage_work_limit if self._leakage else True
+
+    @staticmethod
+    def _log_leak(norm):
+        """What the GP models for the leakage constraint: Work_leak_NORM spans several decades."""
+        return np.log(np.maximum(np.asarray(norm, dtype=float), 0.0) + 0.01)
 
     def _relax_constraint(self):
         """No shape met the bound even after the extra random shapes: move it
@@ -296,7 +309,8 @@ class BayesianRiseOptimizer:
 
     def _reference_values(self, linear: pd.DataFrame) -> tuple:
         """(Work, constraint target, reset dissipation) of linear-rise rows.
-        "pu": Work and U_charge. "cycle": reset dissipation = half the
+        "pu": Work and U_charge (and Work_leak in the third place, with leakage
+        subtraction). "cycle": reset dissipation = half the
         reference period's work; Work = period work minus it; target = the
         reference period's reset charge."""
         if self._cycle:
@@ -304,7 +318,8 @@ class BayesianRiseOptimizer:
             return (linear["Period_work"].to_numpy(dtype=float) - reset,
                     linear["Reset_ref_charge"].to_numpy(dtype=float), reset)
         work = linear["Work"].to_numpy(dtype=float)
-        return work, linear["U_charge"].to_numpy(dtype=float), np.zeros_like(work)
+        third = linear["Work_leak"].to_numpy(dtype=float) if self._leakage else np.zeros_like(work)
+        return work, linear["U_charge"].to_numpy(dtype=float), third
 
     def _normalized(self, data: pd.DataFrame) -> pd.DataFrame:
         """data with Work ("cycle": period work - reset dissipation) and the
@@ -324,11 +339,14 @@ class BayesianRiseOptimizer:
         scale = np.where(target != 0.0, np.abs(target), 1.0)
         norm = data[self.scheme.constraint].to_numpy(dtype=float) / scale
         s = self.scheme
+        if self._leakage:  # "reset" holds the linear rise's Work_leak
+            leak = data["Work_leak"].to_numpy(dtype=float) / reset
+            data = data.assign(Work_leak_NORM=leak, Work_leak_LOG=self._log_leak(leak))
         return data.assign(**{
             "Work_NORM": data["Work"].to_numpy(dtype=float) / work_scale,
             s.norm: norm, s.target: target, s.limit: target * self.limit_factor,
             s.log: self._log_distance(norm), s.scale: scale, "WORK_SCALE": work_scale,
-            "feasible": self._meets(norm, self.limit_factor),
+            "feasible": self._meets(norm, self.limit_factor) & np.asarray(self._leaks_little(data)),
         })
 
     # --- confirmation ------------------------------------------------------

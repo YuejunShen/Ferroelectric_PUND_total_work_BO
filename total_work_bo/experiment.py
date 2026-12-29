@@ -10,7 +10,7 @@ from .control_panel import ControlPanel
 from .instruments import measure_zero_offsets
 from .measurement import Measurement, apply_reset_reference_and_measure, apply_rise_and_measure
 from .optimizer import LINEAR_PHASES, BayesianRiseOptimizer
-from .schemes import SCHEMES
+from .schemes import scheme_of
 from .storage import (append_run_log, rewrite_history_references, save_confirmation_summary,
                       save_measurement, save_run_config, save_warmup_measurement)
 from .plots.video import default_output_path, make_video
@@ -120,7 +120,7 @@ def _save(cfg, optimizer, measurement, reference, iteration, result) -> None:
 
 
 def _result_text(cfg: ExperimentConfig, result: dict) -> str:
-    scheme = SCHEMES[cfg.waveform.scheme]
+    scheme = scheme_of(cfg.waveform)
     return (f"Work={result['Work']:.8g} J, {scheme.constraint}={result[scheme.constraint]:.8g} C/m^2 "
             f"(limit {result[scheme.limit]:.8g}), feasible={result['feasible']}")
 
@@ -151,7 +151,7 @@ def _confirm_top_protocols(cfg: ExperimentConfig, optimizer: BayesianRiseOptimiz
             break
     summary = optimizer.confirmation_summary(candidates)
     path = save_confirmation_summary(cfg, summary)
-    norm = SCHEMES[cfg.waveform.scheme].norm
+    norm = scheme_of(cfg.waveform).norm
     print(summary[["rank", "candidate", "source_evaluation", "bo_Work_NORM", "n", "Work_NORM_mean",
                    "Work_NORM_std", f"{norm}_mean", "feasible_fraction"]].to_string(index=False))
     best = summary.iloc[0]

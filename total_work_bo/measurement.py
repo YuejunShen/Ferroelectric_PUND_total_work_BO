@@ -7,6 +7,7 @@ import numpy as np
 
 from .analysis import on_p_rise, p_rise_work_and_charge, period_work, reset_charge, u_rise_charge
 from .config import ExperimentConfig
+from .leakage import load_curve
 from .instruments import ArbGenerator, configured_scope, read_scope_channel
 from .waveform import ArbWaveform, PundTiming, build_pund_waveform, build_reset_reference_waveform
 
@@ -119,6 +120,11 @@ def _measure(arb: ArbWaveform, timing: PundTiming, controls: np.ndarray, cfg: Ex
                                                        cfg.waveform.work_to_gap2_end)
         values = {"Work": work_j, "U_charge": u_rise_charge(relative_time, current, timing, periods) / area,
                   "P_rise_charge": p_rise_charge}
+        if cfg.waveform.leakage_curve_file:
+            leak = load_curve(cfg.waveform.leakage_curve_file)(voltage)
+            work_leak, _ = p_rise_work_and_charge(relative_time, voltage, leak, timing, area, periods,
+                                                  cfg.waveform.work_to_gap2_end)
+            values.update(Work=work_j - work_leak, Work_total=work_j, Work_leak=work_leak)
 
     knot_times = np.linspace(0.0, cfg.waveform.rise_time_s, controls.size)
     return Measurement(

@@ -39,6 +39,10 @@ relaxation_charges_vs_gap.png (mean +/- std over rounds, one curve per
 amplitude). Replot an existing log:
 
     python run_relaxation_test.py --replot H:\\...\\relaxation_log_<timestamp>.csv
+
+Measure other amplitudes than AMPLITUDES_V (everything else unchanged):
+
+    python run_relaxation_test.py --amplitudes 0.9 1.1 1.3
 """
 
 import argparse
@@ -331,7 +335,12 @@ def plot_all(log_path: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--replot", type=Path, help="existing relaxation_log_*.csv to plot (no measurement)")
+    parser.add_argument("--amplitudes", type=float, nargs="+", metavar="V", help="amplitudes instead of AMPLITUDES_V")
     args = parser.parse_args()
+    if args.amplitudes:
+        if min(args.amplitudes) <= 0:
+            parser.error("amplitudes must be positive")
+        AMPLITUDES_V[:] = args.amplitudes
     if args.replot:
         plot_all(args.replot)
         return

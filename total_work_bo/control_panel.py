@@ -7,7 +7,7 @@ import gc
 
 import numpy as np
 
-from .schemes import SCHEMES
+from .schemes import scheme_of
 from .waveform import rise_voltage
 
 _executor = None
@@ -26,7 +26,7 @@ def _worker():
 class ControlPanel:
     def __init__(self, cfg):
         self.cfg = cfg
-        self.scheme = SCHEMES[cfg.waveform.scheme]
+        self.scheme = scheme_of(cfg.waveform)
         self.enabled = cfg.enable_control_panel
         self.works, self.charges, self.feasible = [], [], []
         # Set by "Stop safely"; checked between measurements only (a

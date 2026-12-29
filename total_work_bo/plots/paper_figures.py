@@ -39,6 +39,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import FixedLocator, MaxNLocator
 
 from ..analysis import window_cumulative
+from ..leakage import load_curve
 from ..config import PUNDWaveformConfig
 from ..picks import used_runs
 from ..waveform import pund_timing
@@ -179,7 +180,9 @@ def averaged_traces(folder, d):
         r = g.sort_values("W_pJ").iloc[0]
         run = folder / r.run_folder
         cfg = json.loads((run / r.run_config).read_text())
-        timing = pund_timing(PUNDWaveformConfig.from_saved(cfg["waveform"]))
+        waveform = PUNDWaveformConfig.from_saved(cfg["waveform"])
+        timing = pund_timing(waveform)
+        leakage = load_curve(waveform.leakage_curve_file) if waveform.leakage_curve_file else None
         area = cfg["device"]["electrode_area_m2"]
         h = pd.read_csv(glob.glob(str(run / "bo_history_*.csv"))[0])
         sets = {"bo": h[(h.phase == "confirmation") & (h.candidate == r.candidate)],
@@ -189,7 +192,8 @@ def averaged_traces(folder, d):
             for trace_file in rows.trace_file:
                 tr = pd.read_csv(run / trace_file, usecols=["time_s", "current_a", "voltage_v"])
                 t, i, v = tr.time_s.to_numpy(), tr.current_a.to_numpy(), tr.voltage_v.to_numpy()
-                rel, W = window_cumulative(t, v * i, timing.p_rise_start_s, timing.rise_time_s, timing)
+                i_work = i if leakage is None else i - leakage(v)  # as in the run's own Work
+                rel, W = window_cumulative(t, v * i_work, timing.p_rise_start_s, timing.rise_time_s, timing)
                 _, Q = window_cumulative(t, i, timing.p_rise_start_s, timing.rise_time_s, timing)
                 ts = timing.p_rise_start_s + rel
                 acc.append(np.stack([np.interp(ts, t, v), np.interp(ts, t, i), W, Q / area]))

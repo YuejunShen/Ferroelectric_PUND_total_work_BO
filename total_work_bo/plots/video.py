@@ -15,7 +15,8 @@ from matplotlib.lines import Line2D
 
 from ..analysis import window_cumulative, work_window_s
 from ..config import PUNDWaveformConfig
-from ..schemes import SCHEMES
+from ..leakage import load_curve
+from ..schemes import scheme_of
 from ..waveform import pund_timing, rise_voltage
 
 # Marker = phase, color = feasibility.
@@ -75,8 +76,9 @@ def make_video(history_path: Path, output_path: Path, waveform_cfg: PUNDWaveform
     rises = [pd.read_csv(history_path.parent / name) for name in history["rise_file"]]
     traces = [pd.read_csv(history_path.parent / name) for name in history["trace_file"]]
     timing = pund_timing(waveform_cfg)
-    scheme = SCHEMES[waveform_cfg.scheme]
+    scheme = scheme_of(waveform_cfg)
     cycle = waveform_cfg.scheme == "cycle"
+    leakage = load_curve(waveform_cfg.leakage_curve_file) if waveform_cfg.leakage_curve_file else None
     basis = waveform_cfg.rise_basis
     control_label = "Bernstein coefficients" if basis == "bernstein" else "BO control knots"
 
@@ -103,7 +105,8 @@ def make_video(history_path: Path, output_path: Path, waveform_cfg: PUNDWaveform
     # shown on the display grid: integrating on the display grid misses spikes.
     work_t = []
     for t, v, i in whole:
-        fine_t, running = window_cumulative(t, v * i, timing.p_rise_start_s, work_duration, timing)
+        i_work = i - leakage(v) if leakage is not None else i
+        fine_t, running = window_cumulative(t, v * i_work, timing.p_rise_start_s, work_duration, timing)
         work_t.append(np.interp(work_time, fine_t, running))
     charge_i = [np.interp(charge_start + charge_time, t, i) for t, _, i in whole]
     work_us, charge_us = work_time * 1e6, charge_time * 1e6
@@ -167,7 +170,7 @@ def make_video(history_path: Path, output_path: Path, waveform_cfg: PUNDWaveform
 
         _scatter_by_phase(ax_work, past, excess_work)
         ax_work.axhline(0.0, color="k", linestyle="--", linewidth=1)
-        ax_work.set(title="Total work vs. linear rise", xlabel="Evaluation", ylabel="Work / linear rise Work - 1",
+        ax_work.set(title="Work without leakage vs. linear rise" if leakage is not None else "Total work vs. linear rise", xlabel="Evaluation", ylabel="Work / linear rise Work - 1",
                     xlim=(-1, len(history)), ylim=bounds["excess"])
         ax_work.legend(handles=_LEGEND_HANDLES, loc="upper right", fontsize=8, ncol=2)
         _scatter_by_phase(ax_c, past, charge_shown)

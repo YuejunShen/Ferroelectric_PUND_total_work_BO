@@ -91,6 +91,8 @@ class PUNDWaveformConfig:
     gap1_s: float = 20e-9  # reset -> P
     gap2_s: float = 20e-9  # "pu": P -> U
     work_to_gap2_end: bool = False  # "pu" Work window: False = P's rise; True = P's start to U's start
+    # "pu": leakage_curve.csv (total_work_bo/leakage.py). Work then leaves out the leakage: integral(V * (I_P - I_leak(V)) dt). Empty: total work.
+    leakage_curve_file: str = ""
     amplitude_v: float = 1.2  # U flat top (+), reset (-), end of the linear rise (+)
     rise_basis: str = "points"  # "points" (linear interpolation) or "bernstein" (polynomial)
     linear_minimum_voltage_v: float = 0.0  # start of the linear rise
@@ -108,6 +110,8 @@ class PUNDWaveformConfig:
             raise ValueError(f"Unknown rise_basis {self.rise_basis!r}")
         if self.work_to_gap2_end and self.scheme != "pu":
             raise ValueError("work_to_gap2_end needs scheme 'pu' (only it has gap2)")
+        if self.leakage_curve_file and self.scheme != "pu":
+            raise ValueError("leakage_curve_file needs scheme 'pu'")
         if self.p_flat_top_s < 0.0:
             raise ValueError("p_flat_top_s must not be negative")
         if self.other_ramp_time_s <= 0.0 or self.reset_pulse_width_s <= 0.0 or self.u_rise_time_s <= 0.0:
@@ -153,6 +157,9 @@ class BOConfig:
     reference_window: int = 5  # linear rises averaged into each reference point
     # Feasible: "pu" U_charge <= reference * (1 + this); "cycle" Reset_charge >= reference * (1 - this).
     charge_relative_tolerance: float = 0.02
+    # Only with waveform.leakage_curve_file: feasible shapes also leak at most this many times the linear rise's
+    # leakage work. Subtracting a much larger leakage leaves its error behind, which BO would mistake for low work.
+    leakage_work_limit: float = 1.1
     constraint_transform: str = "log_deficit"  # what the GP models: "linear" (NORM) or "log_deficit"
     constraint_log_offset: float = 0.01
     random_seed: int = field(default_factory=lambda: time.time_ns() % (2**32))
@@ -176,6 +183,8 @@ class BOConfig:
             raise ValueError("confirm_reference_pool must be >= 0")
         if self.charge_relative_tolerance < 0:  # "cycle" also needs < 1, see ExperimentConfig
             raise ValueError("charge_relative_tolerance must be >= 0")
+        if self.leakage_work_limit <= 0:
+            raise ValueError("leakage_work_limit must be positive")
         if self.constraint_transform not in ("linear", "log_deficit"):
             raise ValueError(f"constraint_transform must be 'linear' or 'log_deficit', got {self.constraint_transform!r}")
         if self.constraint_log_offset <= 0:
